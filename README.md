@@ -26,6 +26,20 @@ docker compose up -d
 The temporary database connectivity endpoint is `GET /api/database/check`.
 It returns HTTP 200 when PostgreSQL is reachable and HTTP 503 when it is not.
 
+## Development JWT signing key
+
+The JWT issuer, audience, and access-token lifetime are configured in
+`appsettings.json`. Store the signing key in development user secrets; generate
+at least 32 random bytes and Base64-encode them:
+
+```sh
+dotnet user-secrets --project src/CoreBanking.Api set \
+  "Jwt:SigningKey" "$(openssl rand -base64 32)"
+```
+
+In deployed environments, supply `Jwt__SigningKey` through a secure secret
+provider or environment variable. Never commit the signing key.
+
 ## Customer registration
 
 `POST /api/auth/register` accepts `FullName`, `Email`, and `Password`. A
@@ -33,3 +47,7 @@ successful request returns HTTP 201 with the new user's ID, name, email, and
 creation time. Invalid input returns HTTP 400; an email already in use returns
 HTTP 409. The server normalizes email addresses, hashes passwords, and assigns
 the `Customer` role.
+
+`POST /api/auth/login` accepts an email and password. Valid credentials return a
+15-minute JWT access token; invalid credentials return the same generic HTTP
+401 response. Protect future endpoints with `[Authorize]`.

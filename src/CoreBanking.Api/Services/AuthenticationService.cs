@@ -1,0 +1,70 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using CoreBanking.Api.Data;
+using CoreBanking.Api.DTOs;
+using CoreBanking.Api.Models;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+
+namespace CoreBanking.Api.Services;
+
+public class AuthenticationService
+{
+    private readonly ApplicationDbContext _context;
+    private readonly IPasswordHasher<User> _passwordHasher;
+    private readonly JwtSettings _jwtSettings;
+
+    public AuthenticationService(
+        ApplicationDbContext context,
+        IPasswordHasher<User> passwordHasher,
+        JwtSettings jwtSettings)
+    {
+        _context = context;
+        _passwordHasher = passwordHasher;
+        _jwtSettings = jwtSettings;
+    }
+
+    public async Task<LoginResponse?> LoginAsync(
+        LoginRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedEmail = request.Email.Trim().ToUpperInvariant();
+        var user = await _context.Users
+            .SingleOrDefaultAsync(
+                candidate => candidate.NormalizedEmail == normalizedEmail,
+                cancellationToken);
+
+        if (user is null
+            || _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, request.Password)
+                == PasswordVerificationResult.Failed)
+        {
+            return null;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var expiresAt = now.AddMinutes(_jwtSettings.AccessTokenExpirationMinutes);
+        var claims = new[]
+        {
+            new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
+            new Claim(JwtRegisteredClaimNames.Email, user.Email),
+            new Claim("role", user.Role.ToString()),
+            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+        };
+        var token = new JwtSecurityToken(
+            issuer: _jwtSettings.Issuer,
+            audience: _jwtSettings.Audience,
+            claims: claims,
+            notBefore: now.UtcDateTime,
+            expires: expiresAt.UtcDateTime,
+            signingCredentials: new SigningCredentials(
+                new SymmetricSecurityKey(_jwtSettings.SigningKey),
+                SecurityAlgorithms.HmacSha256));
+
+        return new LoginResponse
+        {
+            AccessToken = new JwtSecurityTokenHandler().WriteToken(token),
+            ExpiresAt = expiresAt
+        };
+    }
+}

@@ -9,10 +9,14 @@ namespace CoreBanking.Api.Controllers;
 public class AuthController : ControllerBase
 {
     private readonly UserRegistrationService _registrationService;
+    private readonly AuthenticationService _authenticationService;
 
-    public AuthController(UserRegistrationService registrationService)
+    public AuthController(
+        UserRegistrationService registrationService,
+        AuthenticationService authenticationService)
     {
         _registrationService = registrationService;
+        _authenticationService = authenticationService;
     }
 
     [HttpPost("register")]
@@ -27,5 +31,19 @@ public class AuthController : ControllerBase
         }
 
         return StatusCode(StatusCodes.Status201Created, response);
+    }
+
+    [HttpPost("login")]
+    public async Task<ActionResult<LoginResponse>> Login(
+        LoginRequest request,
+        CancellationToken cancellationToken)
+    {
+        var response = await _authenticationService.LoginAsync(request, cancellationToken);
+        if (response is null)
+        {
+            return Unauthorized(new { message = "Invalid email or password." });
+        }
+
+        return Ok(response);
     }
 }
