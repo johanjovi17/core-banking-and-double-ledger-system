@@ -2,4 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/CoreBanking.Api/CoreBanking.Api.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CoreBanking.Api.Tests/CoreBanking.Api.Tests.csproj" />
+  </Folder>
 </Solution>

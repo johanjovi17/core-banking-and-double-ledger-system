@@ -60,3 +60,14 @@ curl -X POST http://localhost:5290/api/auth/login \
 ```
 
 Protect endpoints with `[Authorize]` to require a valid access token.
+
+## Authentication tests
+
+Run the API-level login and JWT middleware tests with:
+
+```sh
+dotnet test CoreBankingSystem.slnx
+```
+
+These tests use an isolated in-memory SQLite database and do not require the
+PostgreSQL container.
