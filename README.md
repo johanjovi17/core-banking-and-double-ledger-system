@@ -61,6 +61,25 @@ curl -X POST http://localhost:5290/api/auth/login \
 
 Protect endpoints with `[Authorize]` to require a valid access token.
 
+Successful login also sets an HttpOnly `refreshToken` cookie. The raw refresh
+token is URL-safe random data and is never included in the JSON response; only
+its SHA-256 hash is stored. `POST /api/auth/refresh` rotates the cookie and
+returns a new 15-minute access token in the login response shape. A refresh
+token expires after 7 days, while its token family has a 30-day absolute
+expiry. Reuse of a revoked token revokes the rest of its family.
+
+`POST /api/auth/logout` revokes the cookie's refresh token and clears the
+cookie. Refresh cookies use `HttpOnly`, `SameSite=Strict`, and the `/api/auth`
+path. Their `Secure` flag defaults to off in Development and on elsewhere; set
+`RefreshTokens__Cookie__Secure` to `true` or `false` to override this behavior.
+Use `true` for HTTPS deployments.
+
+Apply the schema migration with:
+
+```sh
+dotnet ef database update --project src/CoreBanking.Api/CoreBanking.Api.csproj
+```
+
 ## Authentication tests
 
 Run the API-level login and JWT middleware tests with:
@@ -70,4 +89,7 @@ dotnet test CoreBankingSystem.slnx
 ```
 
 These tests use an isolated in-memory SQLite database and do not require the
-PostgreSQL container.
+PostgreSQL container. SQLite tests exercise conditional rotation, but concurrent
+requests can encounter SQLite lock contention and do not establish
+PostgreSQL-specific concurrency behavior. Run the refresh concurrency test
+against PostgreSQL before relying on its production locking semantics.

@@ -16,18 +16,21 @@ public class AuthenticationService
     private readonly ApplicationDbContext _context;
     private readonly IPasswordHasher<User> _passwordHasher;
     private readonly JwtSettings _jwtSettings;
+    private readonly RefreshTokenService _refreshTokenService;
 
     public AuthenticationService(
         ApplicationDbContext context,
         IPasswordHasher<User> passwordHasher,
-        JwtSettings jwtSettings)
+        JwtSettings jwtSettings,
+        RefreshTokenService refreshTokenService)
     {
         _context = context;
         _passwordHasher = passwordHasher;
         _jwtSettings = jwtSettings;
+        _refreshTokenService = refreshTokenService;
     }
 
-    public async Task<LoginResponseDto?> LoginAsync(
+    public async Task<AuthenticationResult?> LoginAsync(
         LoginRequestDto request,
         CancellationToken cancellationToken = default)
     {
@@ -44,6 +47,35 @@ public class AuthenticationService
             return null;
         }
 
+        var refreshToken = await _refreshTokenService.CreateForLoginAsync(
+            user.Id,
+            cancellationToken);
+        return new AuthenticationResult(
+            CreateLoginResponse(user),
+            refreshToken.RefreshToken,
+            refreshToken.ExpiresAt);
+    }
+
+    public async Task<AuthenticationResult?> RefreshAsync(
+        string rawRefreshToken,
+        CancellationToken cancellationToken = default)
+    {
+        var rotation = await _refreshTokenService.RotateAsync(
+            rawRefreshToken,
+            cancellationToken);
+        if (rotation is null)
+        {
+            return null;
+        }
+
+        return new AuthenticationResult(
+            CreateLoginResponse(rotation.User),
+            rotation.RefreshToken,
+            rotation.ExpiresAt);
+    }
+
+    private LoginResponseDto CreateLoginResponse(User user)
+    {
         var now = DateTimeOffset.UtcNow;
         var expiresAt = now.AddSeconds(AccessTokenLifetimeSeconds);
         var claims = new[]

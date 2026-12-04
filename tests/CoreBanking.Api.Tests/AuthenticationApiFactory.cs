@@ -32,6 +32,7 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
             .UseSetting("Jwt:Issuer", Issuer)
             .UseSetting("Jwt:Audience", Audience)
             .UseSetting("Jwt:SigningKey", Convert.ToBase64String(SigningKey))
+            .UseSetting("RefreshTokens:Cookie:Secure", "false")
             .UseSetting("ConnectionStrings:DefaultConnection", "Data Source=:memory:");
 
         builder.ConfigureAppConfiguration((_, configuration) =>
@@ -41,6 +42,7 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
                 ["Jwt:Issuer"] = Issuer,
                 ["Jwt:Audience"] = Audience,
                 ["Jwt:SigningKey"] = Convert.ToBase64String(SigningKey),
+                ["RefreshTokens:Cookie:Secure"] = "false",
                 ["ConnectionStrings:DefaultConnection"] = "Data Source=:memory:"
             });
         });
@@ -66,7 +68,10 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
     public async Task InitializeAsync()
     {
         await _connection.OpenAsync();
-        Client = CreateClient();
+        Client = CreateClient(new WebApplicationFactoryClientOptions
+        {
+            HandleCookies = false
+        });
 
         await using var scope = Services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();

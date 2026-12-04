@@ -10,6 +10,9 @@ using Microsoft.IdentityModel.Tokens;
 var builder = WebApplication.CreateBuilder(args);
 
 var jwtSettings = JwtSettings.Load(builder.Configuration);
+var refreshTokenCookieSettings = RefreshTokenCookieSettings.Load(
+    builder.Configuration,
+    builder.Environment);
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
 if (string.IsNullOrWhiteSpace(connectionString))
@@ -23,8 +26,10 @@ builder.Services.AddDbContext<ApplicationDbContext>(options =>
     options.UseNpgsql(connectionString));
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddScoped<UserRegistrationService>();
+builder.Services.AddScoped<RefreshTokenService>();
 builder.Services.AddScoped<AuthenticationService>();
 builder.Services.AddSingleton(jwtSettings);
+builder.Services.AddSingleton(refreshTokenCookieSettings);
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
