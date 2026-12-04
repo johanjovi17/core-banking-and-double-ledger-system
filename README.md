@@ -25,3 +25,11 @@ docker compose up -d
 
 The temporary database connectivity endpoint is `GET /api/database/check`.
 It returns HTTP 200 when PostgreSQL is reachable and HTTP 503 when it is not.
+
+## Customer registration
+
+`POST /api/auth/register` accepts `FullName`, `Email`, and `Password`. A
+successful request returns HTTP 201 with the new user's ID, name, email, and
+creation time. Invalid input returns HTTP 400; an email already in use returns
+HTTP 409. The server normalizes email addresses, hashes passwords, and assigns
+the `Customer` role.
