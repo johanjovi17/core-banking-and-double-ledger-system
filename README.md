@@ -1,1 +1,27 @@
 # core-banking-and-double-ledger-system
+
+## Local API and database configuration
+
+The API reads its PostgreSQL connection string from
+`ConnectionStrings:DefaultConnection`. In development, configure it with .NET
+user secrets:
+
+```sh
+dotnet user-secrets --project src/CoreBanking.Api set \
+  "ConnectionStrings:DefaultConnection" \
+  "Host=localhost;Port=5432;Database=banking_db;Username=banking_user;Password=<your-password>"
+```
+
+Alternatively, set the `ConnectionStrings__DefaultConnection` environment
+variable. Do not commit credentials.
+
+Docker Compose reads `POSTGRES_PASSWORD` from the process environment or an
+ignored `.env` file in the repository root. Set it before starting the database:
+
+```sh
+printf 'POSTGRES_PASSWORD=<your-password>\n' > .env
+docker compose up -d
+```
+
+The temporary database connectivity endpoint is `GET /api/database/check`.
+It returns HTTP 200 when PostgreSQL is reachable and HTTP 503 when it is not.
