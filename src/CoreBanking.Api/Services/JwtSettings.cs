@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace CoreBanking.Api.Services;
 
 public sealed class JwtSettings
@@ -7,13 +5,11 @@ public sealed class JwtSettings
     private JwtSettings(
         string issuer,
         string audience,
-        byte[] signingKey,
-        int accessTokenExpirationMinutes)
+        byte[] signingKey)
     {
         Issuer = issuer;
         Audience = audience;
         SigningKey = signingKey;
-        AccessTokenExpirationMinutes = accessTokenExpirationMinutes;
     }
 
     public string Issuer { get; }
@@ -21,8 +17,6 @@ public sealed class JwtSettings
     public string Audience { get; }
 
     public byte[] SigningKey { get; }
-
-    public int AccessTokenExpirationMinutes { get; }
 
     public static JwtSettings Load(IConfiguration configuration)
     {
@@ -63,17 +57,6 @@ public sealed class JwtSettings
                 "JWT signing key must contain at least 256 bits of key material.");
         }
 
-        if (!int.TryParse(
-                configuration["Jwt:AccessTokenExpirationMinutes"],
-                NumberStyles.None,
-                CultureInfo.InvariantCulture,
-                out var expirationMinutes)
-            || expirationMinutes <= 0)
-        {
-            throw new InvalidOperationException(
-                "JWT access-token expiration must be a positive number of minutes. Configure Jwt:AccessTokenExpirationMinutes.");
-        }
-
-        return new JwtSettings(issuer, audience, signingKey, expirationMinutes);
+        return new JwtSettings(issuer, audience, signingKey);
     }
 }

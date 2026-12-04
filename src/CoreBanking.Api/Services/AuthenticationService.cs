@@ -11,6 +11,8 @@ namespace CoreBanking.Api.Services;
 
 public class AuthenticationService
 {
+    private const int AccessTokenLifetimeSeconds = 900;
+
     private readonly ApplicationDbContext _context;
     private readonly IPasswordHasher<User> _passwordHasher;
     private readonly JwtSettings _jwtSettings;
@@ -25,8 +27,8 @@ public class AuthenticationService
         _jwtSettings = jwtSettings;
     }
 
-    public async Task<LoginResponse?> LoginAsync(
-        LoginRequest request,
+    public async Task<LoginResponseDto?> LoginAsync(
+        LoginRequestDto request,
         CancellationToken cancellationToken = default)
     {
         var normalizedEmail = request.Email.Trim().ToUpperInvariant();
@@ -43,7 +45,7 @@ public class AuthenticationService
         }
 
         var now = DateTimeOffset.UtcNow;
-        var expiresAt = now.AddMinutes(_jwtSettings.AccessTokenExpirationMinutes);
+        var expiresAt = now.AddSeconds(AccessTokenLifetimeSeconds);
         var claims = new[]
         {
             new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
@@ -61,10 +63,10 @@ public class AuthenticationService
                 new SymmetricSecurityKey(_jwtSettings.SigningKey),
                 SecurityAlgorithms.HmacSha256));
 
-        return new LoginResponse
+        return new LoginResponseDto
         {
             AccessToken = new JwtSecurityTokenHandler().WriteToken(token),
-            ExpiresAt = expiresAt
+            ExpiresIn = AccessTokenLifetimeSeconds
         };
     }
 }

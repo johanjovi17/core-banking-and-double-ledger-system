@@ -1,10 +1,10 @@
 namespace CoreBanking.Api.DTOs;
 
-public class LoginResponse
+public class LoginResponseDto
 {
     public string AccessToken { get; init; } = string.Empty;
 
     public string TokenType { get; init; } = "Bearer";
 
-    public DateTimeOffset ExpiresAt { get; init; }
+    public int ExpiresIn { get; init; }
 }

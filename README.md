@@ -49,5 +49,14 @@ HTTP 409. The server normalizes email addresses, hashes passwords, and assigns
 the `Customer` role.
 
 `POST /api/auth/login` accepts an email and password. Valid credentials return a
-15-minute JWT access token; invalid credentials return the same generic HTTP
-401 response. Protect future endpoints with `[Authorize]`.
+15-minute JWT access token in `accessToken`, `tokenType` (`Bearer`), and
+`expiresIn` (900 seconds); invalid credentials return the same generic HTTP 401
+response. For example:
+
+```sh
+curl -X POST http://localhost:5290/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"customer@example.com","password":"<your-password>"}'
+```
+
+Protect endpoints with `[Authorize]` to require a valid access token.

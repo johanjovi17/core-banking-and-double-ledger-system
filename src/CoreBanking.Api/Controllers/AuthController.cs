@@ -34,8 +34,8 @@ public class AuthController : ControllerBase
     }
 
     [HttpPost("login")]
-    public async Task<ActionResult<LoginResponse>> Login(
-        LoginRequest request,
+    public async Task<ActionResult<LoginResponseDto>> Login(
+        LoginRequestDto request,
         CancellationToken cancellationToken)
     {
         var response = await _authenticationService.LoginAsync(request, cancellationToken);
