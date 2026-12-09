@@ -88,6 +88,12 @@ individual account with `GET /api/accounts/{id}`. Both endpoints scope queries
 to the authenticated JWT subject; requests for missing or another customer's
 account return the same HTTP 404 response.
 
+Admins can freeze or unfreeze an account with
+`POST /api/admin/accounts/{id}/freeze` and
+`POST /api/admin/accounts/{id}/unfreeze`. A changed status increments the
+account version; repeated requests for the current state are idempotent.
+Concurrent stale updates return HTTP 409.
+
 Apply the schema migration with:
 
 ```sh

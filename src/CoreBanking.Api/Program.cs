@@ -31,6 +31,7 @@ builder.Services.AddScoped<AuthenticationService>();
 builder.Services.AddSingleton<IAccountNumberGenerator, AccountNumberGenerator>();
 builder.Services.AddScoped<AccountCreationService>();
 builder.Services.AddScoped<AccountRetrievalService>();
+builder.Services.AddScoped<AccountStatusService>();
 builder.Services.AddSingleton(jwtSettings);
 builder.Services.AddSingleton(refreshTokenCookieSettings);
 
