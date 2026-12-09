@@ -5,6 +5,7 @@ using CoreBanking.Api.Models;
 using CoreBanking.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace CoreBanking.Api.Controllers;
 
@@ -15,13 +16,16 @@ public sealed class AccountsController : ControllerBase
 {
     private readonly AccountCreationService _accountCreationService;
     private readonly AccountRetrievalService _accountRetrievalService;
+    private readonly DepositService _depositService;
 
     public AccountsController(
         AccountCreationService accountCreationService,
-        AccountRetrievalService accountRetrievalService)
+        AccountRetrievalService accountRetrievalService,
+        DepositService depositService)
     {
         _accountCreationService = accountCreationService;
         _accountRetrievalService = accountRetrievalService;
+        _depositService = depositService;
     }
 
     [HttpGet]
@@ -82,6 +86,76 @@ public sealed class AccountsController : ControllerBase
             return Problem(
                 statusCode: StatusCodes.Status500InternalServerError,
                 title: "Unable to create an account at this time.");
+        }
+    }
+
+    [HttpPost("{accountId:guid}/deposits")]
+    public async Task<ActionResult<DepositResponseDto>> Deposit(
+        Guid accountId,
+        DepositRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        var subject = User.FindFirstValue(JwtRegisteredClaimNames.Sub);
+        if (!Guid.TryParse(subject, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        try
+        {
+            var deposit = await _depositService.DepositAsync(
+                userId,
+                accountId,
+                request,
+                cancellationToken);
+            return StatusCode(StatusCodes.Status201Created, deposit);
+        }
+        catch (DepositException exception)
+        {
+            return exception.Error switch
+            {
+                DepositError.InvalidAmount => BadRequest(new ProblemDetails
+                {
+                    Status = StatusCodes.Status400BadRequest,
+                    Title = exception.Message
+                }),
+                DepositError.AccountNotFound => NotFound(),
+                DepositError.AccountNotActive => Conflict(new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = exception.Message
+                }),
+                DepositError.CashLedgerAccountUnavailable => Problem(
+                    statusCode: StatusCodes.Status500InternalServerError,
+                    title: "Unable to process the deposit at this time."),
+                _ => Problem(
+                    statusCode: StatusCodes.Status500InternalServerError,
+                    title: "Unable to process the deposit at this time.")
+            };
+        }
+        catch (LedgerPostingConflictException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "The account changed during the deposit. Please retry."
+            });
+        }
+        catch (LedgerPostingValidationException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "The deposit could not be posted."
+            });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "The account changed during the deposit. Please retry."
+            });
         }
     }
 }
