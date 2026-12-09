@@ -74,6 +74,15 @@ path. Their `Secure` flag defaults to off in Development and on elsewhere; set
 `RefreshTokens__Cookie__Secure` to `true` or `false` to override this behavior.
 Use `true` for HTTPS deployments.
 
+## Customer bank accounts
+
+An authenticated user with the `Customer` role can create an account with
+`POST /api/accounts`. The request accepts only `accountType` (`Checking` or
+`Savings`) and `currency` (`INR` or `USD`); the authenticated JWT subject
+determines the owner. Successful requests return HTTP 201 with the account
+details. The server generates a cryptographically random 12-digit account
+number and initializes the balance to zero and status to Active.
+
 Apply the schema migration with:
 
 ```sh

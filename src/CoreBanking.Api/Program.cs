@@ -28,6 +28,8 @@ builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddScoped<UserRegistrationService>();
 builder.Services.AddScoped<RefreshTokenService>();
 builder.Services.AddScoped<AuthenticationService>();
+builder.Services.AddSingleton<IAccountNumberGenerator, AccountNumberGenerator>();
+builder.Services.AddScoped<AccountCreationService>();
 builder.Services.AddSingleton(jwtSettings);
 builder.Services.AddSingleton(refreshTokenCookieSettings);
 
