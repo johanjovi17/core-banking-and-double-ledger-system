@@ -22,6 +22,8 @@ public class ApplicationDbContext : DbContext
 
     public DbSet<Transaction> Transactions => Set<Transaction>();
 
+    public DbSet<LedgerAccount> LedgerAccounts => Set<LedgerAccount>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -174,8 +176,14 @@ public class ApplicationDbContext : DbContext
                 .HasColumnType("uuid");
 
             entity.Property(entry => entry.AccountId)
-                .IsRequired()
                 .HasColumnType("uuid");
+
+            entity.Property(entry => entry.LedgerAccountId)
+                .HasColumnType("uuid");
+
+            entity.Property(entry => entry.IsPostingAnchor)
+                .IsRequired()
+                .HasDefaultValue(false);
 
             entity.Property(entry => entry.EntryType)
                 .IsRequired()
@@ -196,11 +204,21 @@ public class ApplicationDbContext : DbContext
                 .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
             entity.HasIndex(entry => entry.AccountId);
+            entity.HasIndex(entry => entry.LedgerAccountId);
             entity.HasIndex(entry => entry.CreatedAt);
+            entity.HasIndex(entry => entry.TransactionId)
+                .IsUnique()
+                .HasFilter("\"IsPostingAnchor\" = TRUE")
+                .HasDatabaseName("UX_LedgerEntries_PostingAnchor_TransactionId");
 
-            entity.HasOne<Account>()
+            entity.HasOne(entry => entry.Account)
                 .WithMany()
                 .HasForeignKey(entry => entry.AccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(entry => entry.LedgerAccount)
+                .WithMany(account => account.LedgerEntries)
+                .HasForeignKey(entry => entry.LedgerAccountId)
                 .OnDelete(DeleteBehavior.Restrict);
 
             entity.HasOne(entry => entry.Transaction)
@@ -209,9 +227,17 @@ public class ApplicationDbContext : DbContext
                 .OnDelete(DeleteBehavior.Restrict);
 
             entity.ToTable(table =>
+            {
                 table.HasCheckConstraint(
                     "CK_LedgerEntries_Amount_Positive",
-                    "\"Amount\" > 0"));
+                    "\"Amount\" > 0");
+                table.HasCheckConstraint(
+                    "CK_LedgerEntries_ExactlyOneAccount",
+                    """
+                    ("AccountId" IS NOT NULL AND "LedgerAccountId" IS NULL)
+                    OR ("AccountId" IS NULL AND "LedgerAccountId" IS NOT NULL)
+                    """);
+            });
         });
 
         modelBuilder.Entity<Transaction>(entity =>
@@ -236,7 +262,8 @@ public class ApplicationDbContext : DbContext
             entity.Property(transaction => transaction.Status)
                 .IsRequired()
                 .HasConversion<int>()
-                .HasColumnType("integer");
+                .HasColumnType("integer")
+                .IsConcurrencyToken();
 
             entity.Property(transaction => transaction.Description)
                 .HasMaxLength(500);
@@ -273,6 +300,58 @@ public class ApplicationDbContext : DbContext
                     OR ("Type" = 2 AND "SourceAccountId" IS NOT NULL AND "DestinationAccountId" IS NOT NULL AND "SourceAccountId" <> "DestinationAccountId")
                     """);
             });
+        });
+
+        modelBuilder.Entity<LedgerAccount>(entity =>
+        {
+            entity.HasKey(account => account.Id);
+
+            entity.Property(account => account.Code)
+                .IsRequired()
+                .HasMaxLength(50);
+
+            entity.Property(account => account.Name)
+                .IsRequired()
+                .HasMaxLength(200);
+
+            entity.Property(account => account.AccountType)
+                .IsRequired()
+                .HasConversion<int>()
+                .HasColumnType("integer");
+
+            entity.Property(account => account.Currency)
+                .IsRequired()
+                .HasMaxLength(3);
+
+            entity.Property(account => account.Balance)
+                .IsRequired()
+                .HasColumnType("bigint")
+                .HasDefaultValue(0L);
+
+            entity.Property(account => account.Version)
+                .IsRequired()
+                .HasColumnType("bigint")
+                .HasDefaultValue(1L)
+                .IsConcurrencyToken();
+
+            entity.Property(account => account.IsActive)
+                .IsRequired()
+                .HasDefaultValue(true);
+
+            entity.Property(account => account.CreatedAt)
+                .IsRequired()
+                .HasColumnType("timestamp with time zone")
+                .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+            entity.HasIndex(account => account.Code)
+                .IsUnique();
+
+            entity.ToTable(table =>
+                table.HasCheckConstraint(
+                    "CK_LedgerAccounts_Currency",
+                    Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite"
+                        ? """length("Currency") = 3"""
+                        : """char_length("Currency") = 3"""));
         });
     }
 }

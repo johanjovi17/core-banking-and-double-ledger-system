@@ -80,13 +80,69 @@ namespace CoreBanking.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("CoreBanking.Api.Models.LedgerAccount", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AccountType")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("Balance")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L);
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L);
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.ToTable("LedgerAccounts", t =>
+                        {
+                            t.HasCheckConstraint("CK_LedgerAccounts_Currency", "char_length(\"Currency\") = 3");
+                        });
+                });
+
             modelBuilder.Entity("CoreBanking.Api.Models.LedgerEntry", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("AccountId")
+                    b.Property<Guid?>("AccountId")
                         .HasColumnType("uuid");
 
                     b.Property<long>("Amount")
@@ -103,6 +159,14 @@ namespace CoreBanking.Api.Data.Migrations
                     b.Property<int>("EntryType")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("IsPostingAnchor")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<Guid?>("LedgerAccountId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("TransactionId")
                         .HasColumnType("uuid");
 
@@ -112,11 +176,18 @@ namespace CoreBanking.Api.Data.Migrations
 
                     b.HasIndex("CreatedAt");
 
-                    b.HasIndex("TransactionId");
+                    b.HasIndex("LedgerAccountId");
+
+                    b.HasIndex("TransactionId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_LedgerEntries_PostingAnchor_TransactionId")
+                        .HasFilter("\"IsPostingAnchor\" = TRUE");
 
                     b.ToTable("LedgerEntries", t =>
                         {
                             t.HasCheckConstraint("CK_LedgerEntries_Amount_Positive", "\"Amount\" > 0");
+
+                            t.HasCheckConstraint("CK_LedgerEntries_ExactlyOneAccount", "(\"AccountId\" IS NOT NULL AND \"LedgerAccountId\" IS NULL)\nOR (\"AccountId\" IS NULL AND \"LedgerAccountId\" IS NOT NULL)");
                         });
                 });
 
@@ -190,6 +261,7 @@ namespace CoreBanking.Api.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<int>("Status")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<int>("Type")
@@ -268,14 +340,20 @@ namespace CoreBanking.Api.Data.Migrations
                     b.HasOne("CoreBanking.Api.Models.Account", null)
                         .WithMany()
                         .HasForeignKey("AccountId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CoreBanking.Api.Models.LedgerAccount", "LedgerAccount")
+                        .WithMany("LedgerEntries")
+                        .HasForeignKey("LedgerAccountId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("CoreBanking.Api.Models.Transaction", "Transaction")
                         .WithMany("LedgerEntries")
                         .HasForeignKey("TransactionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("LedgerAccount");
 
                     b.Navigation("Transaction");
                 });
@@ -304,6 +382,11 @@ namespace CoreBanking.Api.Data.Migrations
                     b.Navigation("DestinationAccount");
 
                     b.Navigation("SourceAccount");
+                });
+
+            modelBuilder.Entity("CoreBanking.Api.Models.LedgerAccount", b =>
+                {
+                    b.Navigation("LedgerEntries");
                 });
 
             modelBuilder.Entity("CoreBanking.Api.Models.Transaction", b =>

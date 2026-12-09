@@ -94,11 +94,22 @@ Admins can freeze or unfreeze an account with
 account version; repeated requests for the current state are idempotent.
 Concurrent stale updates return HTTP 409.
 
-Transactions and ledger entries are currently schema-only. Transactions enforce
-positive amounts and account requirements for deposits, withdrawals, and
-transfers. Ledger entries reference both their account and transaction and
-cannot be silently cascade-deleted. Processing and ledger posting are not
-implemented yet.
+Transactions enforce positive amounts and account requirements for deposits,
+withdrawals, and transfers. The internal ledger posting engine accepts pending
+transactions and posting lines; it atomically validates and updates customer
+and internal ledger balances, records immutable ledger entries, and marks the
+transaction completed. It is an application service only; customers cannot
+create or modify internal ledger accounts or submit posting lines through a
+public API.
+
+Accounting uses integer smallest-currency units only. Customer bank-account
+balances represent liabilities: credits increase balances and debits decrease
+them. Internal ledger account balances use their normal balance: debits
+increase Asset and Expense balances, while credits increase Liability, Equity,
+and Income balances. Every posting must have equal total debits and credits.
+Account versions, transaction status concurrency checks, and a unique posting
+anchor protect against stale updates and duplicate posting; PostgreSQL
+concurrency behavior still needs integration testing against PostgreSQL.
 
 Apply the schema migration with:
 

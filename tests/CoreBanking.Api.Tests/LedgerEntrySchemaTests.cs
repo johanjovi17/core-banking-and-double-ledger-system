@@ -30,7 +30,8 @@ public sealed class LedgerEntrySchemaTests
         Assert.NotNull(entity);
         Assert.Equal(typeof(Guid), entity.FindProperty(nameof(LedgerEntry.Id))!.ClrType);
         Assert.Equal(typeof(Guid), entity.FindProperty(nameof(LedgerEntry.TransactionId))!.ClrType);
-        Assert.Equal(typeof(Guid), entity.FindProperty(nameof(LedgerEntry.AccountId))!.ClrType);
+        Assert.Equal(typeof(Guid?), entity.FindProperty(nameof(LedgerEntry.AccountId))!.ClrType);
+        Assert.Equal(typeof(Guid?), entity.FindProperty(nameof(LedgerEntry.LedgerAccountId))!.ClrType);
         Assert.Equal(typeof(long), entity.FindProperty(nameof(LedgerEntry.Amount))!.ClrType);
         Assert.Equal("bigint", entity.FindProperty(nameof(LedgerEntry.Amount))!.GetColumnType());
         Assert.Equal(typeof(long), entity.FindProperty(nameof(LedgerEntry.BalanceAfter))!.ClrType);
@@ -45,6 +46,9 @@ public sealed class LedgerEntrySchemaTests
                 .SequenceEqual([nameof(LedgerEntry.AccountId)]));
         Assert.Contains(entity.GetIndexes(), index =>
             index.Properties.Select(property => property.Name)
+                .SequenceEqual([nameof(LedgerEntry.LedgerAccountId)]));
+        Assert.Contains(entity.GetIndexes(), index =>
+            index.Properties.Select(property => property.Name)
                 .SequenceEqual([nameof(LedgerEntry.TransactionId)]));
         Assert.Contains(entity.GetIndexes(), index =>
             index.Properties.Select(property => property.Name)
@@ -57,6 +61,13 @@ public sealed class LedgerEntrySchemaTests
             [nameof(LedgerEntry.AccountId)],
             accountForeignKey.Properties.Select(property => property.Name));
         Assert.Equal(DeleteBehavior.Restrict, accountForeignKey.DeleteBehavior);
+        var ledgerAccountForeignKey = Assert.Single(
+            entity.GetForeignKeys(),
+            foreignKey => foreignKey.PrincipalEntityType.ClrType == typeof(LedgerAccount));
+        Assert.Equal(
+            [nameof(LedgerEntry.LedgerAccountId)],
+            ledgerAccountForeignKey.Properties.Select(property => property.Name));
+        Assert.Equal(DeleteBehavior.Restrict, ledgerAccountForeignKey.DeleteBehavior);
         var transactionForeignKey = Assert.Single(
             entity.GetForeignKeys(),
             foreignKey => foreignKey.PrincipalEntityType.ClrType == typeof(Transaction));
@@ -66,6 +77,11 @@ public sealed class LedgerEntrySchemaTests
         Assert.Equal(DeleteBehavior.Restrict, transactionForeignKey.DeleteBehavior);
         Assert.Contains(entity.GetCheckConstraints(), constraint =>
             constraint.Name == "CK_LedgerEntries_Amount_Positive");
+        Assert.Contains(entity.GetCheckConstraints(), constraint =>
+            constraint.Name == "CK_LedgerEntries_ExactlyOneAccount");
+        Assert.Contains(entity.GetIndexes(), index =>
+            index.IsUnique
+            && index.GetDatabaseName() == "UX_LedgerEntries_PostingAnchor_TransactionId");
     }
 
     [Fact]
