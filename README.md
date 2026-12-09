@@ -83,6 +83,11 @@ determines the owner. Successful requests return HTTP 201 with the account
 details. The server generates a cryptographically random 12-digit account
 number and initializes the balance to zero and status to Active.
 
+Customers can list their accounts with `GET /api/accounts` or fetch an
+individual account with `GET /api/accounts/{id}`. Both endpoints scope queries
+to the authenticated JWT subject; requests for missing or another customer's
+account return the same HTTP 404 response.
+
 Apply the schema migration with:
 
 ```sh

@@ -14,10 +14,48 @@ namespace CoreBanking.Api.Controllers;
 public sealed class AccountsController : ControllerBase
 {
     private readonly AccountCreationService _accountCreationService;
+    private readonly AccountRetrievalService _accountRetrievalService;
 
-    public AccountsController(AccountCreationService accountCreationService)
+    public AccountsController(
+        AccountCreationService accountCreationService,
+        AccountRetrievalService accountRetrievalService)
     {
         _accountCreationService = accountCreationService;
+        _accountRetrievalService = accountRetrievalService;
+    }
+
+    [HttpGet]
+    public async Task<ActionResult<IReadOnlyList<AccountResponseDto>>> GetForCurrentCustomer(
+        CancellationToken cancellationToken)
+    {
+        var subject = User.FindFirstValue(JwtRegisteredClaimNames.Sub);
+        if (!Guid.TryParse(subject, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var accounts = await _accountRetrievalService.GetForUserAsync(
+            userId,
+            cancellationToken);
+        return Ok(accounts);
+    }
+
+    [HttpGet("{id:guid}")]
+    public async Task<ActionResult<AccountResponseDto>> GetForCurrentCustomer(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var subject = User.FindFirstValue(JwtRegisteredClaimNames.Sub);
+        if (!Guid.TryParse(subject, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var account = await _accountRetrievalService.GetForUserAsync(
+            id,
+            userId,
+            cancellationToken);
+        return account is null ? NotFound() : Ok(account);
     }
 
     [HttpPost]
