@@ -24,6 +24,20 @@ public class ApplicationDbContext : DbContext
 
     public DbSet<LedgerAccount> LedgerAccounts => Set<LedgerAccount>();
 
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        EnsureLedgerEntriesAreImmutable();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(
+        bool acceptAllChangesOnSuccess,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureLedgerEntriesAreImmutable();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -353,5 +367,16 @@ public class ApplicationDbContext : DbContext
                         ? """length("Currency") = 3"""
                         : """char_length("Currency") = 3"""));
         });
+    }
+
+    private void EnsureLedgerEntriesAreImmutable()
+    {
+        ChangeTracker.DetectChanges();
+        if (ChangeTracker.Entries<LedgerEntry>().Any(entry =>
+                entry.State is EntityState.Modified or EntityState.Deleted))
+        {
+            throw new InvalidOperationException(
+                "Ledger entries are immutable; updates and deletions are not allowed.");
+        }
     }
 }

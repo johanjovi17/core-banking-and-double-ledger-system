@@ -337,7 +337,7 @@ namespace CoreBanking.Api.Data.Migrations
 
             modelBuilder.Entity("CoreBanking.Api.Models.LedgerEntry", b =>
                 {
-                    b.HasOne("CoreBanking.Api.Models.Account", null)
+                    b.HasOne("CoreBanking.Api.Models.Account", "Account")
                         .WithMany()
                         .HasForeignKey("AccountId")
                         .OnDelete(DeleteBehavior.Restrict);
@@ -352,6 +352,8 @@ namespace CoreBanking.Api.Data.Migrations
                         .HasForeignKey("TransactionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("Account");
 
                     b.Navigation("LedgerAccount");
 
