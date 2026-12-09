@@ -4,6 +4,12 @@ public class Transaction
 {
     public Guid Id { get; set; }
 
+    public Guid? OriginalTransactionId { get; set; }
+
+    public Transaction? OriginalTransaction { get; set; }
+
+    public Transaction? Reversal { get; set; }
+
     public Guid? SourceAccountId { get; set; }
 
     public Account? SourceAccount { get; set; }

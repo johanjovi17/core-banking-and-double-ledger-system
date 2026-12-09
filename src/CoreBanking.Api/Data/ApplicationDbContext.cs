@@ -290,6 +290,15 @@ public class ApplicationDbContext : DbContext
             entity.HasIndex(transaction => transaction.SourceAccountId);
             entity.HasIndex(transaction => transaction.DestinationAccountId);
             entity.HasIndex(transaction => transaction.CreatedAt);
+            entity.HasIndex(transaction => transaction.OriginalTransactionId)
+                .IsUnique()
+                .HasFilter("\"OriginalTransactionId\" IS NOT NULL")
+                .HasDatabaseName("UX_Transactions_OriginalTransactionId");
+
+            entity.HasOne(transaction => transaction.OriginalTransaction)
+                .WithOne(transaction => transaction.Reversal)
+                .HasForeignKey<Transaction>(transaction => transaction.OriginalTransactionId)
+                .OnDelete(DeleteBehavior.Restrict);
 
             entity.HasOne(transaction => transaction.SourceAccount)
                 .WithMany()

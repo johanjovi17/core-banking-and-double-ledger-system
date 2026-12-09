@@ -33,6 +33,7 @@ builder.Services.AddScoped<AccountCreationService>();
 builder.Services.AddScoped<AccountRetrievalService>();
 builder.Services.AddScoped<AccountStatusService>();
 builder.Services.AddScoped<LedgerPostingService>();
+builder.Services.AddScoped<TransactionReversalService>();
 builder.Services.AddSingleton(jwtSettings);
 builder.Services.AddSingleton(refreshTokenCookieSettings);
 

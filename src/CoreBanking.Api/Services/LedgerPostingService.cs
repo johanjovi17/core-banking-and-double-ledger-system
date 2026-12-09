@@ -28,6 +28,32 @@ public sealed class LedgerPostingService
 
         try
         {
+            await PostWithinCurrentTransactionAsync(
+                transactionId,
+                postingLines,
+                cancellationToken);
+            await databaseTransaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            await databaseTransaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+    }
+
+    internal async Task PostWithinCurrentTransactionAsync(
+        Guid transactionId,
+        IReadOnlyCollection<LedgerPostingLine> postingLines,
+        CancellationToken cancellationToken = default)
+    {
+        if (_context.Database.CurrentTransaction is null)
+        {
+            throw new InvalidOperationException(
+                "Ledger posting requires an active database transaction.");
+        }
+
+        try
+        {
             var transaction = await _context.Transactions.SingleOrDefaultAsync(
                 candidate => candidate.Id == transactionId,
                 cancellationToken);
@@ -112,32 +138,23 @@ public sealed class LedgerPostingService
             ApplyPosting(lines, accounts, ledgerAccounts, transaction);
 
             await _context.SaveChangesAsync(cancellationToken);
-            await databaseTransaction.CommitAsync(cancellationToken);
         }
         catch (DbUpdateConcurrencyException exception)
         {
-            await databaseTransaction.RollbackAsync(CancellationToken.None);
             throw new LedgerPostingConflictException(
                 "The transaction or an account changed during posting. Retry with current data.",
                 exception);
         }
         catch (OverflowException)
         {
-            await databaseTransaction.RollbackAsync(CancellationToken.None);
             throw new LedgerPostingValidationException(
                 "Posting balances exceed the supported monetary range.");
         }
         catch (DbUpdateException exception) when (IsPostingAnchorConflict(exception))
         {
-            await databaseTransaction.RollbackAsync(CancellationToken.None);
             throw new LedgerPostingConflictException(
                 "The transaction has already been posted.",
                 exception);
-        }
-        catch
-        {
-            await databaseTransaction.RollbackAsync(CancellationToken.None);
-            throw;
         }
     }
 

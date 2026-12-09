@@ -257,6 +257,9 @@ namespace CoreBanking.Api.Data.Migrations
                     b.Property<Guid?>("DestinationAccountId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("OriginalTransactionId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("SourceAccountId")
                         .HasColumnType("uuid");
 
@@ -272,6 +275,11 @@ namespace CoreBanking.Api.Data.Migrations
                     b.HasIndex("CreatedAt");
 
                     b.HasIndex("DestinationAccountId");
+
+                    b.HasIndex("OriginalTransactionId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_Transactions_OriginalTransactionId")
+                        .HasFilter("\"OriginalTransactionId\" IS NOT NULL");
 
                     b.HasIndex("SourceAccountId");
 
@@ -376,12 +384,19 @@ namespace CoreBanking.Api.Data.Migrations
                         .HasForeignKey("DestinationAccountId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("CoreBanking.Api.Models.Transaction", "OriginalTransaction")
+                        .WithOne("Reversal")
+                        .HasForeignKey("CoreBanking.Api.Models.Transaction", "OriginalTransactionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("CoreBanking.Api.Models.Account", "SourceAccount")
                         .WithMany()
                         .HasForeignKey("SourceAccountId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("DestinationAccount");
+
+                    b.Navigation("OriginalTransaction");
 
                     b.Navigation("SourceAccount");
                 });
@@ -394,6 +409,8 @@ namespace CoreBanking.Api.Data.Migrations
             modelBuilder.Entity("CoreBanking.Api.Models.Transaction", b =>
                 {
                     b.Navigation("LedgerEntries");
+
+                    b.Navigation("Reversal");
                 });
 #pragma warning restore 612, 618
         }
