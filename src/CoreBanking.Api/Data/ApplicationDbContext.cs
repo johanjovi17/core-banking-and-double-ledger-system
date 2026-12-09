@@ -16,6 +16,8 @@ public class ApplicationDbContext : DbContext
 
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
 
+    public DbSet<Account> Accounts => Set<Account>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -90,6 +92,73 @@ public class ApplicationDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(token => token.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Account>(entity =>
+        {
+            entity.HasKey(account => account.Id);
+
+            entity.Property(account => account.AccountNumber)
+                .IsRequired()
+                .HasMaxLength(12);
+
+            entity.Property(account => account.AccountType)
+                .IsRequired()
+                .HasConversion<int>()
+                .HasColumnType("integer");
+
+            entity.Property(account => account.Currency)
+                .IsRequired()
+                .HasMaxLength(3);
+
+            entity.Property(account => account.Balance)
+                .IsRequired()
+                .HasColumnType("bigint")
+                .HasDefaultValue(0L);
+
+            entity.Property(account => account.Status)
+                .IsRequired()
+                .HasConversion<int>()
+                .HasColumnType("integer")
+                .HasDefaultValue(AccountStatus.Active);
+
+            entity.Property(account => account.Version)
+                .IsRequired()
+                .HasColumnType("bigint")
+                .HasDefaultValue(1L)
+                .IsConcurrencyToken();
+
+            entity.Property(account => account.CreatedAt)
+                .IsRequired()
+                .HasColumnType("timestamp with time zone")
+                .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+            entity.HasIndex(account => account.AccountNumber)
+                .IsUnique();
+
+            entity.HasIndex(account => account.UserId);
+
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(account => account.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.ToTable(table =>
+            {
+                var accountNumberConstraint = Database.ProviderName
+                    == "Microsoft.EntityFrameworkCore.Sqlite"
+                    ? """length("AccountNumber") = 12 AND "AccountNumber" NOT GLOB '*[^0-9]*'"""
+                    : """char_length("AccountNumber") = 12 AND "AccountNumber" !~ '[^0-9]'""";
+                table.HasCheckConstraint(
+                    "CK_Accounts_AccountNumber",
+                    accountNumberConstraint);
+
+                table.HasCheckConstraint(
+                    "CK_Accounts_Currency",
+                    Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite"
+                        ? """length("Currency") = 3"""
+                        : """char_length("Currency") = 3""");
+            });
         });
     }
 }
