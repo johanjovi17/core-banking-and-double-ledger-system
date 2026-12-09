@@ -135,6 +135,7 @@ public sealed class LedgerPostingService
 
             ValidateBalanced(lines);
             ValidateSufficientCustomerBalances(lines, accounts);
+            ValidateSufficientAssetBalances(lines, ledgerAccounts);
             ApplyPosting(lines, accounts, ledgerAccounts, transaction);
 
             await _context.SaveChangesAsync(cancellationToken);
@@ -247,20 +248,62 @@ public sealed class LedgerPostingService
         }
     }
 
+    private static void ValidateSufficientAssetBalances(
+        IReadOnlyCollection<LedgerPostingLine> lines,
+        IReadOnlyDictionary<Guid, LedgerAccount> ledgerAccounts)
+    {
+        try
+        {
+            foreach (var accountLines in lines
+                         .Where(line => line.LedgerAccountId.HasValue)
+                         .GroupBy(line => line.LedgerAccountId!.Value))
+            {
+                var account = ledgerAccounts[accountLines.Key];
+                if (account.AccountType != LedgerAccountType.Asset)
+                {
+                    continue;
+                }
+
+                var totalCredits = accountLines
+                    .Where(line => line.EntryType == LedgerEntryType.Credit)
+                    .Aggregate(
+                        0L,
+                        (total, line) => checked(total + line.Amount));
+                var totalDebits = accountLines
+                    .Where(line => line.EntryType == LedgerEntryType.Debit)
+                    .Aggregate(
+                        0L,
+                        (total, line) => checked(total + line.Amount));
+                var netDecrease = checked(totalCredits - totalDebits);
+                var resultingBalance = checked(account.Balance - netDecrease);
+                if (resultingBalance < 0)
+                {
+                    throw new LedgerPostingValidationException(
+                        "An internal Asset account has insufficient balance.");
+                }
+            }
+        }
+        catch (OverflowException)
+        {
+            throw new LedgerPostingValidationException(
+                "Internal Asset balance change exceeds the supported monetary range.");
+        }
+    }
+
     private void ApplyPosting(
         IReadOnlyList<LedgerPostingLine> lines,
         IReadOnlyDictionary<Guid, Account> accounts,
         IReadOnlyDictionary<Guid, LedgerAccount> ledgerAccounts,
         Transaction transaction)
     {
+        var orderedLines = OrderAssetPostingLines(lines, ledgerAccounts);
         var customerBalances = accounts.ToDictionary(pair => pair.Key, pair => pair.Value.Balance);
         var internalBalances = ledgerAccounts.ToDictionary(pair => pair.Key, pair => pair.Value.Balance);
         var now = DateTimeOffset.UtcNow;
         var entries = new List<LedgerEntry>(lines.Count);
 
-        for (var index = 0; index < lines.Count; index++)
+        foreach (var (line, originalIndex) in orderedLines)
         {
-            var line = lines[index];
             long balanceAfter;
             if (line.AccountId is Guid accountId)
             {
@@ -294,7 +337,7 @@ public sealed class LedgerPostingService
                 Amount = line.Amount,
                 BalanceAfter = balanceAfter,
                 CreatedAt = now,
-                IsPostingAnchor = index == 0
+                IsPostingAnchor = originalIndex == 0
             });
         }
 
@@ -319,6 +362,47 @@ public sealed class LedgerPostingService
 
         _context.LedgerEntries.AddRange(entries);
         transaction.Status = TransactionStatus.Completed;
+    }
+
+    private static (LedgerPostingLine Line, int OriginalIndex)[] OrderAssetPostingLines(
+        IReadOnlyList<LedgerPostingLine> lines,
+        IReadOnlyDictionary<Guid, LedgerAccount> ledgerAccounts)
+    {
+        var orderedLines = new List<(LedgerPostingLine Line, int OriginalIndex)>(lines.Count);
+        var included = new bool[lines.Count];
+
+        for (var index = 0; index < lines.Count; index++)
+        {
+            if (included[index])
+            {
+                continue;
+            }
+
+            var line = lines[index];
+            if (line.LedgerAccountId is Guid ledgerAccountId
+                && line.EntryType == LedgerEntryType.Credit
+                && ledgerAccounts[ledgerAccountId].AccountType == LedgerAccountType.Asset)
+            {
+                for (var candidateIndex = index + 1;
+                     candidateIndex < lines.Count;
+                     candidateIndex++)
+                {
+                    var candidate = lines[candidateIndex];
+                    if (!included[candidateIndex]
+                        && candidate.LedgerAccountId == ledgerAccountId
+                        && candidate.EntryType == LedgerEntryType.Debit)
+                    {
+                        orderedLines.Add((candidate, candidateIndex));
+                        included[candidateIndex] = true;
+                    }
+                }
+            }
+
+            orderedLines.Add((line, index));
+            included[index] = true;
+        }
+
+        return orderedLines.ToArray();
     }
 
     private bool IsPostingAnchorConflict(DbUpdateException exception)

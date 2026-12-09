@@ -34,6 +34,7 @@ builder.Services.AddScoped<AccountRetrievalService>();
 builder.Services.AddScoped<AccountStatusService>();
 builder.Services.AddScoped<LedgerPostingService>();
 builder.Services.AddScoped<DepositService>();
+builder.Services.AddScoped<WithdrawalService>();
 builder.Services.AddScoped<TransactionReversalService>();
 builder.Services.AddSingleton(jwtSettings);
 builder.Services.AddSingleton(refreshTokenCookieSettings);

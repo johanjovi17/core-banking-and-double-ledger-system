@@ -145,6 +145,61 @@ public sealed class LedgerPostingServiceTests
     }
 
     [Fact]
+    public async Task Asset_credit_cannot_reduce_internal_balance_below_zero()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var transactionId = await database.AddTransactionAsync();
+
+        await Assert.ThrowsAsync<LedgerPostingValidationException>(() =>
+            PostAsync(
+                database,
+                transactionId,
+                CustomerLine(CustomerAccountId, LedgerEntryType.Debit, 501),
+                LedgerLine(AssetLedgerAccountId, LedgerEntryType.Credit, 501)));
+
+        await AssertPostingUnchangedAsync(database, transactionId);
+    }
+
+    [Fact]
+    public async Task Asset_debits_offset_credits_when_validating_sufficient_balance()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var transactionId = await database.AddTransactionAsync();
+
+        await PostAsync(
+            database,
+            transactionId,
+            LedgerLine(AssetLedgerAccountId, LedgerEntryType.Credit, 501),
+            CustomerLine(CustomerAccountId, LedgerEntryType.Debit, 491),
+            LedgerLine(AssetLedgerAccountId, LedgerEntryType.Debit, 10));
+
+        await using var context = database.CreateContext();
+        var assetAccount = await context.LedgerAccounts
+            .SingleAsync(account => account.Id == AssetLedgerAccountId);
+        var entries = await context.LedgerEntries
+            .Where(entry => entry.TransactionId == transactionId)
+            .ToArrayAsync();
+
+        Assert.Equal(9L, assetAccount.Balance);
+        Assert.Equal(3, entries.Length);
+        Assert.All(
+            entries.Where(entry => entry.LedgerAccountId == AssetLedgerAccountId),
+            entry => Assert.True(entry.BalanceAfter >= 0));
+        Assert.Contains(entries, entry =>
+            entry.LedgerAccountId == AssetLedgerAccountId
+            && entry.EntryType == LedgerEntryType.Debit
+            && entry.Amount == 10
+            && entry.BalanceAfter == 510
+            && !entry.IsPostingAnchor);
+        Assert.Contains(entries, entry =>
+            entry.LedgerAccountId == AssetLedgerAccountId
+            && entry.EntryType == LedgerEntryType.Credit
+            && entry.Amount == 501
+            && entry.BalanceAfter == 9
+            && entry.IsPostingAnchor);
+    }
+
+    [Fact]
     public async Task Posting_with_fewer_than_two_lines_is_rejected()
     {
         await using var database = await TestDatabase.CreateAsync();

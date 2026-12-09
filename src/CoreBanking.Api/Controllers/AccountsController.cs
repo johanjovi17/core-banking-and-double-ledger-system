@@ -17,15 +17,18 @@ public sealed class AccountsController : ControllerBase
     private readonly AccountCreationService _accountCreationService;
     private readonly AccountRetrievalService _accountRetrievalService;
     private readonly DepositService _depositService;
+    private readonly WithdrawalService _withdrawalService;
 
     public AccountsController(
         AccountCreationService accountCreationService,
         AccountRetrievalService accountRetrievalService,
-        DepositService depositService)
+        DepositService depositService,
+        WithdrawalService withdrawalService)
     {
         _accountCreationService = accountCreationService;
         _accountRetrievalService = accountRetrievalService;
         _depositService = depositService;
+        _withdrawalService = withdrawalService;
     }
 
     [HttpGet]
@@ -155,6 +158,82 @@ public sealed class AccountsController : ControllerBase
             {
                 Status = StatusCodes.Status409Conflict,
                 Title = "The account changed during the deposit. Please retry."
+            });
+        }
+    }
+
+    [HttpPost("{accountId:guid}/withdrawals")]
+    public async Task<ActionResult<WithdrawalResponseDto>> Withdraw(
+        Guid accountId,
+        WithdrawalRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        var subject = User.FindFirstValue(JwtRegisteredClaimNames.Sub);
+        if (!Guid.TryParse(subject, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        try
+        {
+            var withdrawal = await _withdrawalService.WithdrawAsync(
+                userId,
+                accountId,
+                request,
+                cancellationToken);
+            return StatusCode(StatusCodes.Status201Created, withdrawal);
+        }
+        catch (WithdrawalException exception)
+        {
+            return exception.Error switch
+            {
+                WithdrawalError.InvalidAmount => BadRequest(new ProblemDetails
+                {
+                    Status = StatusCodes.Status400BadRequest,
+                    Title = exception.Message
+                }),
+                WithdrawalError.AccountNotFound => NotFound(),
+                WithdrawalError.AccountNotActive => Conflict(new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = exception.Message
+                }),
+                WithdrawalError.InsufficientCustomerBalance
+                    or WithdrawalError.InsufficientCashBalance => Conflict(new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = exception.Message
+                }),
+                WithdrawalError.CashLedgerAccountUnavailable => Problem(
+                    statusCode: StatusCodes.Status500InternalServerError,
+                    title: "Unable to process the withdrawal at this time."),
+                _ => Problem(
+                    statusCode: StatusCodes.Status500InternalServerError,
+                    title: "Unable to process the withdrawal at this time.")
+            };
+        }
+        catch (LedgerPostingConflictException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "The account changed during the withdrawal. Please retry."
+            });
+        }
+        catch (LedgerPostingValidationException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "The withdrawal could not be posted."
+            });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "The account changed during the withdrawal. Please retry."
             });
         }
     }
