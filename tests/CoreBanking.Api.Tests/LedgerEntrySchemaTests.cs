@@ -47,9 +47,15 @@ public sealed class LedgerEntrySchemaTests
         Assert.Contains(entity.GetIndexes(), index =>
             index.Properties.Select(property => property.Name)
                 .SequenceEqual([nameof(LedgerEntry.LedgerAccountId)]));
-        Assert.Contains(entity.GetIndexes(), index =>
-            index.Properties.Select(property => property.Name)
+        var postingAnchorIndex = Assert.Single(
+            entity.GetIndexes(),
+            index => index.Properties.Select(property => property.Name)
                 .SequenceEqual([nameof(LedgerEntry.TransactionId)]));
+        Assert.True(postingAnchorIndex.IsUnique);
+        Assert.Equal(
+            "UX_LedgerEntries_PostingAnchor_TransactionId",
+            postingAnchorIndex.GetDatabaseName());
+        Assert.Equal("\"IsPostingAnchor\" = TRUE", postingAnchorIndex.GetFilter());
         Assert.Contains(entity.GetIndexes(), index =>
             index.Properties.Select(property => property.Name)
                 .SequenceEqual([nameof(LedgerEntry.CreatedAt)]));
@@ -79,9 +85,36 @@ public sealed class LedgerEntrySchemaTests
             constraint.Name == "CK_LedgerEntries_Amount_Positive");
         Assert.Contains(entity.GetCheckConstraints(), constraint =>
             constraint.Name == "CK_LedgerEntries_ExactlyOneAccount");
-        Assert.Contains(entity.GetIndexes(), index =>
-            index.IsUnique
-            && index.GetDatabaseName() == "UX_LedgerEntries_PostingAnchor_TransactionId");
+    }
+
+    [Fact]
+    public async Task Database_allows_multiple_non_anchor_entries_but_rejects_duplicate_anchors()
+    {
+        await using var connection = await OpenDatabaseAsync();
+        await using var context = CreateContext(connection);
+        await context.Database.EnsureCreatedAsync();
+        await SeedAccountAsync(context);
+
+        context.LedgerEntries.AddRange(CreateEntry(100), CreateEntry(200));
+        await context.SaveChangesAsync();
+        Assert.Equal(
+            2,
+            await context.LedgerEntries.CountAsync(entry =>
+                entry.TransactionId == TransactionId && !entry.IsPostingAnchor));
+
+        context.ChangeTracker.Clear();
+        var firstAnchor = CreateEntry(100);
+        firstAnchor.IsPostingAnchor = true;
+        var secondAnchor = CreateEntry(200);
+        secondAnchor.IsPostingAnchor = true;
+        context.LedgerEntries.AddRange(firstAnchor, secondAnchor);
+        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        context.ChangeTracker.Clear();
+        Assert.Equal(
+            2,
+            await context.LedgerEntries.CountAsync(entry =>
+                entry.TransactionId == TransactionId && !entry.IsPostingAnchor));
     }
 
     [Fact]

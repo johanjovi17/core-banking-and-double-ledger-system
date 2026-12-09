@@ -74,6 +74,61 @@ public sealed class LedgerPostingServiceTests
     }
 
     [Fact]
+    public async Task Transfer_posting_updates_both_customer_accounts_and_creates_one_anchor()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var sourceAccountId = Guid.NewGuid();
+        var destinationAccountId = Guid.NewGuid();
+        await database.AddActiveCustomerAccountAsync(
+            sourceAccountId,
+            "123456789014",
+            1_000);
+        await database.AddActiveCustomerAccountAsync(
+            destinationAccountId,
+            "123456789015",
+            250);
+        var transactionId = await database.AddTransactionAsync(
+            sourceAccountId: sourceAccountId,
+            destinationAccountId: destinationAccountId);
+
+        await PostAsync(
+            database,
+            transactionId,
+            CustomerLine(sourceAccountId, LedgerEntryType.Debit, 100),
+            CustomerLine(destinationAccountId, LedgerEntryType.Credit, 100));
+
+        await using var context = database.CreateContext();
+        var sourceAccount = await context.Accounts.SingleAsync(
+            account => account.Id == sourceAccountId);
+        var destinationAccount = await context.Accounts.SingleAsync(
+            account => account.Id == destinationAccountId);
+        var transaction = await context.Transactions.SingleAsync(
+            item => item.Id == transactionId);
+        var entries = await context.LedgerEntries
+            .Where(entry => entry.TransactionId == transactionId)
+            .ToListAsync();
+
+        Assert.Equal("INR", sourceAccount.Currency);
+        Assert.Equal("INR", destinationAccount.Currency);
+        Assert.Equal(AccountStatus.Active, sourceAccount.Status);
+        Assert.Equal(AccountStatus.Active, destinationAccount.Status);
+        Assert.Equal(900L, sourceAccount.Balance);
+        Assert.Equal(350L, destinationAccount.Balance);
+        Assert.Equal(TransactionStatus.Completed, transaction.Status);
+        Assert.Equal(2, entries.Count);
+        Assert.All(entries, entry => Assert.Equal(transactionId, entry.TransactionId));
+        Assert.Single(entries, entry => entry.IsPostingAnchor);
+        Assert.Contains(entries, entry =>
+            entry.AccountId == sourceAccountId
+            && entry.EntryType == LedgerEntryType.Debit
+            && entry.Amount == 100);
+        Assert.Contains(entries, entry =>
+            entry.AccountId == destinationAccountId
+            && entry.EntryType == LedgerEntryType.Credit
+            && entry.Amount == 100);
+    }
+
+    [Fact]
     public async Task Unbalanced_posting_is_rejected_without_partial_changes()
     {
         await using var database = await TestDatabase.CreateAsync();
@@ -617,14 +672,16 @@ public sealed class LedgerPostingServiceTests
                 .Options);
 
         public async Task<Guid> AddTransactionAsync(
-            TransactionStatus status = TransactionStatus.Pending)
+            TransactionStatus status = TransactionStatus.Pending,
+            Guid? sourceAccountId = null,
+            Guid? destinationAccountId = null)
         {
             await using var context = CreateContext();
             var transaction = new Transaction
             {
                 Id = Guid.NewGuid(),
-                SourceAccountId = CustomerAccountId,
-                DestinationAccountId = FrozenAccountId,
+                SourceAccountId = sourceAccountId ?? CustomerAccountId,
+                DestinationAccountId = destinationAccountId ?? FrozenAccountId,
                 Amount = 100,
                 Type = TransactionType.Transfer,
                 Status = status
@@ -632,6 +689,30 @@ public sealed class LedgerPostingServiceTests
             context.Transactions.Add(transaction);
             await context.SaveChangesAsync();
             return transaction.Id;
+        }
+
+        public async Task AddActiveCustomerAccountAsync(
+            Guid accountId,
+            string accountNumber,
+            long balance)
+        {
+            await using var context = CreateContext();
+            var userId = await context.Accounts
+                .Where(account => account.Id == CustomerAccountId)
+                .Select(account => account.UserId)
+                .SingleAsync();
+
+            context.Accounts.Add(new Account
+            {
+                Id = accountId,
+                UserId = userId,
+                AccountNumber = accountNumber,
+                AccountType = AccountType.Checking,
+                Currency = "INR",
+                Balance = balance,
+                Status = AccountStatus.Active
+            });
+            await context.SaveChangesAsync();
         }
 
         public async ValueTask DisposeAsync()
