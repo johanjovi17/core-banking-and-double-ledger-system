@@ -193,15 +193,18 @@ public sealed class AuthenticationApiTests : IClassFixture<AuthenticationApiFact
     {
         var rawToken = await LoginAndGetRefreshTokenAsync();
 
-        var responses = await Task.WhenAll(
-            SendRefreshRequestAsync(rawToken),
-            SendRefreshRequestAsync(rawToken));
+        _factory.RefreshClaimBarrier.Arm(2);
+        HttpResponseMessage[]? responses = null;
         try
         {
+            responses = await Task.WhenAll(
+                SendRefreshRequestAsync(rawToken),
+                SendRefreshRequestAsync(rawToken));
+
             Assert.Equal(1, responses.Count(response => response.StatusCode == HttpStatusCode.OK));
-            Assert.Contains(
-                responses.Single(response => response.StatusCode != HttpStatusCode.OK).StatusCode,
-                new[] { HttpStatusCode.Unauthorized, HttpStatusCode.InternalServerError });
+            Assert.Equal(
+                HttpStatusCode.Unauthorized,
+                responses.Single(response => response.StatusCode != HttpStatusCode.OK).StatusCode);
 
             var originalRecord = await FindRefreshTokenAsync(rawToken);
             Assert.NotNull(originalRecord?.RevokedAt);
@@ -214,9 +217,13 @@ public sealed class AuthenticationApiTests : IClassFixture<AuthenticationApiFact
         }
         finally
         {
-            foreach (var response in responses)
+            _factory.RefreshClaimBarrier.Disarm();
+            if (responses is not null)
             {
-                response.Dispose();
+                foreach (var response in responses)
+                {
+                    response.Dispose();
+                }
             }
         }
     }

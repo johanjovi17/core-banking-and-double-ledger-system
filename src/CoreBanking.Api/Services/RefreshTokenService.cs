@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.WebUtilities;
@@ -51,7 +52,6 @@ public sealed class RefreshTokenService
         CancellationToken cancellationToken = default)
     {
         var tokenHash = HashToken(rawToken);
-        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
         var current = await _context.RefreshTokens
             .AsNoTracking()
             .SingleOrDefaultAsync(
@@ -65,8 +65,10 @@ public sealed class RefreshTokenService
 
         if (current.RevokedAt is not null)
         {
+            await using var replayTransaction = await _context.Database
+                .BeginTransactionAsync(cancellationToken);
             await RevokeFamilyAsync(current.FamilyId, cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await replayTransaction.CommitAsync(cancellationToken);
             return null;
         }
 
@@ -79,27 +81,28 @@ public sealed class RefreshTokenService
         var nextRawToken = GenerateToken();
         var nextTokenHash = HashToken(nextRawToken);
         var nextExpiresAt = Min(now.Add(TokenLifetime), current.FamilyExpiresAt);
-        var claimed = await _context.RefreshTokens
-            .Where(candidate => candidate.Id == current.Id && candidate.RevokedAt == null)
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(candidate => candidate.RevokedAt, now)
-                    .SetProperty(candidate => candidate.ReplacedByTokenHash, nextTokenHash),
-                cancellationToken);
+        await using var transaction = await _context.Database
+            .BeginTransactionAsync(cancellationToken);
+        int claimed;
+        try
+        {
+            claimed = await _context.RefreshTokens
+                .Where(candidate => candidate.Id == current.Id && candidate.RevokedAt == null)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(candidate => candidate.RevokedAt, now)
+                        .SetProperty(candidate => candidate.ReplacedByTokenHash, nextTokenHash),
+                    cancellationToken);
+        }
+        catch (DbException exception) when (IsSqliteWriteConflict(exception))
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            return null;
+        }
 
         if (claimed == 0)
         {
-            var updatedCurrent = await _context.RefreshTokens
-                .AsNoTracking()
-                .SingleOrDefaultAsync(
-                    candidate => candidate.Id == current.Id,
-                    cancellationToken);
-            if (updatedCurrent?.RevokedAt is not null)
-            {
-                await RevokeFamilyAsync(updatedCurrent.FamilyId, cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-            }
-
+            // This request read an active token but lost the atomic claim to another rotation.
             return null;
         }
 
@@ -148,6 +151,10 @@ public sealed class RefreshTokenService
                 setters => setters.SetProperty(token => token.RevokedAt, now),
                 cancellationToken);
     }
+
+    private bool IsSqliteWriteConflict(DbException exception) =>
+        _context.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite"
+        && exception.ErrorCode is 5 or 6;
 
     private static string GenerateToken() =>
         WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
