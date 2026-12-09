@@ -18,6 +18,8 @@ public class ApplicationDbContext : DbContext
 
     public DbSet<Account> Accounts => Set<Account>();
 
+    public DbSet<LedgerEntry> LedgerEntries => Set<LedgerEntry>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -159,6 +161,51 @@ public class ApplicationDbContext : DbContext
                         ? """length("Currency") = 3"""
                         : """char_length("Currency") = 3""");
             });
+        });
+
+        modelBuilder.Entity<LedgerEntry>(entity =>
+        {
+            entity.HasKey(entry => entry.Id);
+
+            entity.Property(entry => entry.TransactionId)
+                .IsRequired()
+                .HasColumnType("uuid");
+
+            entity.Property(entry => entry.AccountId)
+                .IsRequired()
+                .HasColumnType("uuid");
+
+            entity.Property(entry => entry.EntryType)
+                .IsRequired()
+                .HasConversion<int>()
+                .HasColumnType("integer");
+
+            entity.Property(entry => entry.Amount)
+                .IsRequired()
+                .HasColumnType("bigint");
+
+            entity.Property(entry => entry.BalanceAfter)
+                .IsRequired()
+                .HasColumnType("bigint");
+
+            entity.Property(entry => entry.CreatedAt)
+                .IsRequired()
+                .HasColumnType("timestamp with time zone")
+                .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+            entity.HasIndex(entry => entry.AccountId);
+            entity.HasIndex(entry => entry.TransactionId);
+            entity.HasIndex(entry => entry.CreatedAt);
+
+            entity.HasOne<Account>()
+                .WithMany()
+                .HasForeignKey(entry => entry.AccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.ToTable(table =>
+                table.HasCheckConstraint(
+                    "CK_LedgerEntries_Amount_Positive",
+                    "\"Amount\" > 0"));
         });
     }
 }
