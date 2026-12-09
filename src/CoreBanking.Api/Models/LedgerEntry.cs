@@ -6,6 +6,8 @@ public class LedgerEntry
 
     public Guid TransactionId { get; set; }
 
+    public Transaction Transaction { get; set; } = null!;
+
     public Guid AccountId { get; set; }
 
     public LedgerEntryType EntryType { get; set; }

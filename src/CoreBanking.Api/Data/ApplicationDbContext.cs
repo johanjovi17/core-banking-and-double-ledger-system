@@ -20,6 +20,8 @@ public class ApplicationDbContext : DbContext
 
     public DbSet<LedgerEntry> LedgerEntries => Set<LedgerEntry>();
 
+    public DbSet<Transaction> Transactions => Set<Transaction>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -194,7 +196,6 @@ public class ApplicationDbContext : DbContext
                 .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
             entity.HasIndex(entry => entry.AccountId);
-            entity.HasIndex(entry => entry.TransactionId);
             entity.HasIndex(entry => entry.CreatedAt);
 
             entity.HasOne<Account>()
@@ -202,10 +203,76 @@ public class ApplicationDbContext : DbContext
                 .HasForeignKey(entry => entry.AccountId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            entity.HasOne(entry => entry.Transaction)
+                .WithMany(transaction => transaction.LedgerEntries)
+                .HasForeignKey(entry => entry.TransactionId)
+                .OnDelete(DeleteBehavior.Restrict);
+
             entity.ToTable(table =>
                 table.HasCheckConstraint(
                     "CK_LedgerEntries_Amount_Positive",
                     "\"Amount\" > 0"));
+        });
+
+        modelBuilder.Entity<Transaction>(entity =>
+        {
+            entity.HasKey(transaction => transaction.Id);
+
+            entity.Property(transaction => transaction.SourceAccountId)
+                .HasColumnType("uuid");
+
+            entity.Property(transaction => transaction.DestinationAccountId)
+                .HasColumnType("uuid");
+
+            entity.Property(transaction => transaction.Amount)
+                .IsRequired()
+                .HasColumnType("bigint");
+
+            entity.Property(transaction => transaction.Type)
+                .IsRequired()
+                .HasConversion<int>()
+                .HasColumnType("integer");
+
+            entity.Property(transaction => transaction.Status)
+                .IsRequired()
+                .HasConversion<int>()
+                .HasColumnType("integer");
+
+            entity.Property(transaction => transaction.Description)
+                .HasMaxLength(500);
+
+            entity.Property(transaction => transaction.CreatedAt)
+                .IsRequired()
+                .HasColumnType("timestamp with time zone")
+                .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+            entity.HasIndex(transaction => transaction.SourceAccountId);
+            entity.HasIndex(transaction => transaction.DestinationAccountId);
+            entity.HasIndex(transaction => transaction.CreatedAt);
+
+            entity.HasOne(transaction => transaction.SourceAccount)
+                .WithMany()
+                .HasForeignKey(transaction => transaction.SourceAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(transaction => transaction.DestinationAccount)
+                .WithMany()
+                .HasForeignKey(transaction => transaction.DestinationAccountId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_Transactions_Amount_Positive",
+                    "\"Amount\" > 0");
+                table.HasCheckConstraint(
+                    "CK_Transactions_AccountShape",
+                    """
+                    ("Type" = 0 AND "SourceAccountId" IS NULL AND "DestinationAccountId" IS NOT NULL)
+                    OR ("Type" = 1 AND "SourceAccountId" IS NOT NULL AND "DestinationAccountId" IS NULL)
+                    OR ("Type" = 2 AND "SourceAccountId" IS NOT NULL AND "DestinationAccountId" IS NOT NULL AND "SourceAccountId" <> "DestinationAccountId")
+                    """);
+            });
         });
     }
 }

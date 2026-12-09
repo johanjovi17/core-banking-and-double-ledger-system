@@ -15,6 +15,9 @@ public sealed class LedgerEntrySchemaTests
     private static readonly Guid AccountId =
         Guid.Parse("10000000-0000-0000-0000-000000000001");
 
+    private static readonly Guid TransactionId =
+        Guid.Parse("20000000-0000-0000-0000-000000000001");
+
     [Fact]
     public async Task Ledger_entry_model_uses_expected_types_indexes_and_restrict_relationship()
     {
@@ -47,12 +50,20 @@ public sealed class LedgerEntrySchemaTests
             index.Properties.Select(property => property.Name)
                 .SequenceEqual([nameof(LedgerEntry.CreatedAt)]));
 
-        var accountForeignKey = Assert.Single(entity.GetForeignKeys());
+        var accountForeignKey = Assert.Single(
+            entity.GetForeignKeys(),
+            foreignKey => foreignKey.PrincipalEntityType.ClrType == typeof(Account));
         Assert.Equal(
             [nameof(LedgerEntry.AccountId)],
             accountForeignKey.Properties.Select(property => property.Name));
-        Assert.Equal(typeof(Account), accountForeignKey.PrincipalEntityType.ClrType);
         Assert.Equal(DeleteBehavior.Restrict, accountForeignKey.DeleteBehavior);
+        var transactionForeignKey = Assert.Single(
+            entity.GetForeignKeys(),
+            foreignKey => foreignKey.PrincipalEntityType.ClrType == typeof(Transaction));
+        Assert.Equal(
+            [nameof(LedgerEntry.TransactionId)],
+            transactionForeignKey.Properties.Select(property => property.Name));
+        Assert.Equal(DeleteBehavior.Restrict, transactionForeignKey.DeleteBehavior);
         Assert.Contains(entity.GetCheckConstraints(), constraint =>
             constraint.Name == "CK_LedgerEntries_Amount_Positive");
     }
@@ -136,13 +147,21 @@ public sealed class LedgerEntrySchemaTests
             AccountType = AccountType.Checking,
             Currency = "INR"
         });
+        context.Transactions.Add(new Transaction
+        {
+            Id = TransactionId,
+            DestinationAccountId = AccountId,
+            Amount = 100,
+            Type = TransactionType.Deposit,
+            Status = TransactionStatus.Completed
+        });
         await context.SaveChangesAsync();
     }
 
     private static LedgerEntry CreateEntry(long amount) => new()
     {
         Id = Guid.NewGuid(),
-        TransactionId = Guid.NewGuid(),
+        TransactionId = TransactionId,
         AccountId = AccountId,
         EntryType = LedgerEntryType.Debit,
         Amount = amount,

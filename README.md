@@ -94,6 +94,12 @@ Admins can freeze or unfreeze an account with
 account version; repeated requests for the current state are idempotent.
 Concurrent stale updates return HTTP 409.
 
+Transactions and ledger entries are currently schema-only. Transactions enforce
+positive amounts and account requirements for deposits, withdrawals, and
+transfers. Ledger entries reference both their account and transaction and
+cannot be silently cascade-deleted. Processing and ledger posting are not
+implemented yet.
+
 Apply the schema migration with:
 
 ```sh
