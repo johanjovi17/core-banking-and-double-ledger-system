@@ -24,6 +24,8 @@ public class ApplicationDbContext : DbContext
 
     public DbSet<LedgerAccount> LedgerAccounts => Set<LedgerAccount>();
 
+    public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
+
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
         EnsureLedgerEntriesAreImmutable();
@@ -112,6 +114,77 @@ public class ApplicationDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(token => token.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<IdempotencyRecord>(entity =>
+        {
+            entity.HasKey(record => record.Id);
+
+            entity.Property(record => record.UserId)
+                .IsRequired();
+
+            entity.Property(record => record.IdempotencyKey)
+                .IsRequired()
+                .HasMaxLength(255);
+
+            entity.Property(record => record.RequestHash)
+                .IsRequired()
+                .HasMaxLength(64);
+
+            entity.Property(record => record.Status)
+                .IsRequired()
+                .HasConversion<int>()
+                .HasColumnType("integer");
+
+            entity.Property(record => record.ResponseStatusCode)
+                .HasColumnType("integer");
+
+            entity.Property(record => record.ResponseBody)
+                .HasMaxLength(32_768);
+
+            entity.Property(record => record.CreatedAt)
+                .IsRequired()
+                .HasColumnType("timestamp with time zone")
+                .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+            entity.Property(record => record.ExpiresAt)
+                .IsRequired()
+                .HasColumnType("timestamp with time zone");
+
+            entity.HasIndex(record => new { record.UserId, record.IdempotencyKey })
+                .IsUnique()
+                .HasDatabaseName("UX_IdempotencyRecords_UserId_IdempotencyKey");
+
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(record => record.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            var idempotencyKeyCheck = Database.ProviderName
+                == "Microsoft.EntityFrameworkCore.Sqlite"
+                ? """length(trim("IdempotencyKey", char(9) || char(10) || char(11) || char(12) || char(13) || char(32))) > 0"""
+                : "\"IdempotencyKey\" ~ '[^[:space:]]'";
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_IdempotencyRecords_Status",
+                    "\"Status\" IN (0, 1)");
+                table.HasCheckConstraint(
+                    "CK_IdempotencyRecords_ResponseState",
+                    """
+                    ("Status" = 0 AND "ResponseStatusCode" IS NULL AND "ResponseBody" IS NULL)
+                    OR ("Status" = 1 AND "ResponseStatusCode" IS NOT NULL AND "ResponseBody" IS NOT NULL)
+                    """);
+                table.HasCheckConstraint(
+                    "CK_IdempotencyRecords_ResponseStatusCode",
+                    """
+                    "ResponseStatusCode" IS NULL
+                    OR ("ResponseStatusCode" >= 100 AND "ResponseStatusCode" <= 599)
+                    """);
+                table.HasCheckConstraint(
+                    "CK_IdempotencyRecords_IdempotencyKey",
+                    idempotencyKeyCheck);
+            });
         });
 
         modelBuilder.Entity<Account>(entity =>

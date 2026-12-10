@@ -80,6 +80,61 @@ namespace CoreBanking.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("CoreBanking.Api.Models.IdempotencyRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ResponseBody")
+                        .HasMaxLength(32768)
+                        .HasColumnType("character varying(32768)");
+
+                    b.Property<int?>("ResponseStatusCode")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("UX_IdempotencyRecords_UserId_IdempotencyKey");
+
+                    b.ToTable("IdempotencyRecords", t =>
+                        {
+                            t.HasCheckConstraint("CK_IdempotencyRecords_IdempotencyKey", "\"IdempotencyKey\" ~ '[^[:space:]]'");
+
+                            t.HasCheckConstraint("CK_IdempotencyRecords_ResponseState", "(\"Status\" = 0 AND \"ResponseStatusCode\" IS NULL AND \"ResponseBody\" IS NULL)\nOR (\"Status\" = 1 AND \"ResponseStatusCode\" IS NOT NULL AND \"ResponseBody\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_IdempotencyRecords_ResponseStatusCode", "\"ResponseStatusCode\" IS NULL\nOR (\"ResponseStatusCode\" >= 100 AND \"ResponseStatusCode\" <= 599)");
+
+                            t.HasCheckConstraint("CK_IdempotencyRecords_Status", "\"Status\" IN (0, 1)");
+                        });
+                });
+
             modelBuilder.Entity("CoreBanking.Api.Models.LedgerAccount", b =>
                 {
                     b.Property<Guid>("Id")
@@ -335,6 +390,15 @@ namespace CoreBanking.Api.Data.Migrations
                 });
 
             modelBuilder.Entity("CoreBanking.Api.Models.Account", b =>
+                {
+                    b.HasOne("CoreBanking.Api.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CoreBanking.Api.Models.IdempotencyRecord", b =>
                 {
                     b.HasOne("CoreBanking.Api.Models.User", null)
                         .WithMany()
