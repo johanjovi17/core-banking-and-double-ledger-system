@@ -18,17 +18,20 @@ public sealed class AccountsController : ControllerBase
     private readonly AccountRetrievalService _accountRetrievalService;
     private readonly DepositService _depositService;
     private readonly WithdrawalService _withdrawalService;
+    private readonly TransferService _transferService;
 
     public AccountsController(
         AccountCreationService accountCreationService,
         AccountRetrievalService accountRetrievalService,
         DepositService depositService,
-        WithdrawalService withdrawalService)
+        WithdrawalService withdrawalService,
+        TransferService transferService)
     {
         _accountCreationService = accountCreationService;
         _accountRetrievalService = accountRetrievalService;
         _depositService = depositService;
         _withdrawalService = withdrawalService;
+        _transferService = transferService;
     }
 
     [HttpGet]
@@ -234,6 +237,78 @@ public sealed class AccountsController : ControllerBase
             {
                 Status = StatusCodes.Status409Conflict,
                 Title = "The account changed during the withdrawal. Please retry."
+            });
+        }
+    }
+
+    [HttpPost("{sourceAccountId:guid}/transfers")]
+    public async Task<ActionResult<TransferResponseDto>> Transfer(
+        Guid sourceAccountId,
+        TransferRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        var subject = User.FindFirstValue(JwtRegisteredClaimNames.Sub);
+        if (!Guid.TryParse(subject, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        try
+        {
+            var transfer = await _transferService.TransferAsync(
+                userId,
+                sourceAccountId,
+                request,
+                cancellationToken);
+            return StatusCode(StatusCodes.Status201Created, transfer);
+        }
+        catch (TransferException exception)
+        {
+            return exception.Error switch
+            {
+                TransferError.InvalidAmount
+                    or TransferError.InvalidDestinationAccountId
+                    or TransferError.SameAccount => BadRequest(new ProblemDetails
+                {
+                    Status = StatusCodes.Status400BadRequest,
+                    Title = exception.Message
+                }),
+                TransferError.SourceAccountNotFound
+                    or TransferError.DestinationAccountNotFound => NotFound(),
+                TransferError.AccountNotActive
+                    or TransferError.CurrencyMismatch
+                    or TransferError.InsufficientBalance => Conflict(new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = exception.Message
+                }),
+                _ => Problem(
+                    statusCode: StatusCodes.Status500InternalServerError,
+                    title: "Unable to process the transfer at this time.")
+            };
+        }
+        catch (LedgerPostingConflictException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "An account changed during the transfer. Please retry."
+            });
+        }
+        catch (LedgerPostingValidationException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "The transfer could not be posted."
+            });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "An account changed during the transfer. Please retry."
             });
         }
     }
