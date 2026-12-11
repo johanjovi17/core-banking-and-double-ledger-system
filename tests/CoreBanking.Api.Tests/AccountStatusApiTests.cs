@@ -206,7 +206,9 @@ public sealed class AccountStatusApiTests : IClassFixture<AuthenticationApiFacto
 
         var statusService = staleScope.ServiceProvider
             .GetRequiredService<AccountStatusService>();
-        var controller = new AdminAccountsController(statusService);
+        var retrievalService = staleScope.ServiceProvider
+            .GetRequiredService<AccountRetrievalService>();
+        var controller = new AdminAccountsController(statusService, retrievalService);
         var result = await controller.Freeze(account.Id, CancellationToken.None);
         var conflict = Assert.IsType<ObjectResult>(result.Result);
         Assert.Equal(StatusCodes.Status409Conflict, conflict.StatusCode);

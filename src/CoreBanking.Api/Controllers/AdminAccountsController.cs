@@ -13,10 +13,46 @@ namespace CoreBanking.Api.Controllers;
 public sealed class AdminAccountsController : ControllerBase
 {
     private readonly AccountStatusService _accountStatusService;
+    private readonly AccountRetrievalService _accountRetrievalService;
 
-    public AdminAccountsController(AccountStatusService accountStatusService)
+    public AdminAccountsController(
+        AccountStatusService accountStatusService,
+        AccountRetrievalService accountRetrievalService)
     {
         _accountStatusService = accountStatusService;
+        _accountRetrievalService = accountRetrievalService;
+    }
+
+    [HttpGet]
+    public async Task<ActionResult<AdminAccountListResponseDto>> GetAccounts(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        if (page < 1
+            || pageSize is < 1 or > 100
+            || (long)(page - 1) * pageSize > int.MaxValue)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = "Page must be positive and pageSize must be between 1 and 100."
+            });
+        }
+
+        var accounts = await _accountRetrievalService.GetAllForAdminAsync(
+            page,
+            pageSize,
+            cancellationToken);
+        return Ok(accounts);
+    }
+
+    [HttpGet("summary")]
+    public async Task<ActionResult<AdminAccountSummaryDto>> GetSummary(
+        CancellationToken cancellationToken = default)
+    {
+        var summary = await _accountRetrievalService.GetAdminSummaryAsync(cancellationToken);
+        return Ok(summary);
     }
 
     [HttpPost("{id:guid}/freeze")]
