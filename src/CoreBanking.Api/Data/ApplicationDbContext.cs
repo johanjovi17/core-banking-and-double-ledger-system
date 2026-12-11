@@ -67,10 +67,20 @@ public class ApplicationDbContext : DbContext
                 .IsRequired()
                 .HasDefaultValue(UserRole.Customer);
 
-            entity.Property(user => user.CreatedAt)
+            var userCreatedAt = entity.Property(user => user.CreatedAt)
                 .IsRequired()
-                .HasColumnType("timestamp with time zone")
-                .HasDefaultValueSql("CURRENT_TIMESTAMP");
+                .HasColumnType("timestamp with time zone");
+            if (Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite")
+            {
+                userCreatedAt.HasConversion(
+                    createdAt => createdAt.UtcDateTime.Ticks,
+                    utcTicks => new DateTimeOffset(utcTicks, TimeSpan.Zero))
+                    .ValueGeneratedNever();
+            }
+            else
+            {
+                userCreatedAt.HasDefaultValueSql("CURRENT_TIMESTAMP");
+            }
 
             entity.HasIndex(user => user.NormalizedEmail)
                 .IsUnique();

@@ -38,6 +38,7 @@ builder.Services.AddScoped<IdempotencyCoordinator>();
 builder.Services.AddSingleton<IAccountNumberGenerator, AccountNumberGenerator>();
 builder.Services.AddScoped<AccountCreationService>();
 builder.Services.AddScoped<AccountRetrievalService>();
+builder.Services.AddScoped<AdminCustomerService>();
 builder.Services.AddScoped<AccountStatusService>();
 builder.Services.AddScoped<LedgerPostingService>();
 builder.Services.AddScoped<DepositService>();
