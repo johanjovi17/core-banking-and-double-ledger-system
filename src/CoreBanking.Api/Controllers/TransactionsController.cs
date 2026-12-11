@@ -50,4 +50,22 @@ public sealed class TransactionsController : ControllerBase
             cancellationToken);
         return Ok(history);
     }
+
+    [HttpGet("{transactionId:guid}")]
+    public async Task<ActionResult<TransactionHistoryItemDto>> GetTransaction(
+        Guid transactionId,
+        CancellationToken cancellationToken = default)
+    {
+        var subject = User.FindFirstValue(JwtRegisteredClaimNames.Sub);
+        if (!Guid.TryParse(subject, out var customerId))
+        {
+            return Unauthorized();
+        }
+
+        var transaction = await _transactionHistoryService.GetForCustomerByIdAsync(
+            customerId,
+            transactionId,
+            cancellationToken);
+        return transaction is null ? NotFound() : Ok(transaction);
+    }
 }

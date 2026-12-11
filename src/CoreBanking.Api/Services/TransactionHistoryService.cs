@@ -35,13 +35,7 @@ public sealed class TransactionHistoryService
             throw new ArgumentOutOfRangeException(nameof(page));
         }
 
-        var transactions = _context.Transactions
-            .AsNoTracking()
-            .Where(transaction =>
-                (transaction.SourceAccount != null
-                    && transaction.SourceAccount.UserId == customerId)
-                || (transaction.DestinationAccount != null
-                    && transaction.DestinationAccount.UserId == customerId));
+        var transactions = GetTransactionsForCustomer(customerId);
 
         var totalCount = await transactions.CountAsync(cancellationToken);
 
@@ -75,4 +69,36 @@ public sealed class TransactionHistoryService
             Items = items
         };
     }
+
+    public Task<TransactionHistoryItemDto?> GetForCustomerByIdAsync(
+        Guid customerId,
+        Guid transactionId,
+        CancellationToken cancellationToken = default) =>
+        GetTransactionsForCustomer(customerId)
+            .Where(transaction => transaction.Id == transactionId)
+            .Select(transaction => new TransactionHistoryItemDto
+            {
+                Id = transaction.Id,
+                SourceAccountId = transaction.SourceAccountId,
+                DestinationAccountId = transaction.DestinationAccountId,
+                Amount = transaction.Amount,
+                Currency = transaction.SourceAccount != null
+                    && transaction.SourceAccount.UserId == customerId
+                        ? transaction.SourceAccount.Currency
+                        : transaction.DestinationAccount!.Currency,
+                TransactionType = transaction.Type,
+                TransactionStatus = transaction.Status,
+                Description = transaction.Description,
+                CreatedAt = transaction.CreatedAt
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+
+    private IQueryable<Models.Transaction> GetTransactionsForCustomer(Guid customerId) =>
+        _context.Transactions
+            .AsNoTracking()
+            .Where(transaction =>
+                (transaction.SourceAccount != null
+                    && transaction.SourceAccount.UserId == customerId)
+                || (transaction.DestinationAccount != null
+                    && transaction.DestinationAccount.UserId == customerId));
 }

@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Text.Json;
 using CoreBanking.Api.Data;
 using CoreBanking.Api.DTOs;
 using CoreBanking.Api.Models;
@@ -106,6 +107,125 @@ public sealed class TransactionHistoryApiTests : IClassFixture<AuthenticationApi
         Assert.All(
             result.Items.Where(item => item.TransactionType == TransactionType.Transfer),
             item => Assert.Equal(TransactionStatus.Completed, item.TransactionStatus));
+    }
+
+    [Fact]
+    public async Task Customer_can_retrieve_their_deposit()
+    {
+        var account = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var transaction = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            DateTimeOffset.UtcNow);
+        await SeedAsync([account], [transaction]);
+
+        using var response = await GetAuthorizedAsync($"/api/transactions/{transaction.Id}");
+
+        await AssertTransactionResponseAsync(response, transaction, "INR");
+    }
+
+    [Fact]
+    public async Task Customer_can_retrieve_their_withdrawal()
+    {
+        var account = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var transaction = CreateTransaction(
+            TransactionType.Withdrawal,
+            account.Id,
+            null,
+            DateTimeOffset.UtcNow);
+        await SeedAsync([account], [transaction]);
+
+        using var response = await GetAuthorizedAsync($"/api/transactions/{transaction.Id}");
+
+        await AssertTransactionResponseAsync(response, transaction, "INR");
+    }
+
+    [Fact]
+    public async Task Customer_can_retrieve_their_transfer()
+    {
+        var sourceAccount = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var destinationAccount = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var transaction = CreateTransaction(
+            TransactionType.Transfer,
+            sourceAccount.Id,
+            destinationAccount.Id,
+            DateTimeOffset.UtcNow);
+        await SeedAsync([sourceAccount, destinationAccount], [transaction]);
+
+        using var response = await GetAuthorizedAsync($"/api/transactions/{transaction.Id}");
+
+        await AssertTransactionResponseAsync(response, transaction, "INR");
+    }
+
+    [Fact]
+    public async Task Both_customers_can_retrieve_a_cross_customer_transfer()
+    {
+        var sourceAccount = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var destinationAccount = CreateAccount(OtherUserId, "INR");
+        var transaction = CreateTransaction(
+            TransactionType.Transfer,
+            sourceAccount.Id,
+            destinationAccount.Id,
+            DateTimeOffset.UtcNow);
+        await SeedAsync([sourceAccount, destinationAccount], [transaction]);
+
+        using var sourceResponse = await GetAuthorizedAsync($"/api/transactions/{transaction.Id}");
+        await AssertTransactionResponseAsync(sourceResponse, transaction, "INR");
+
+        using var destinationRequest = AuthorizedRequest(
+            HttpMethod.Get,
+            $"/api/transactions/{transaction.Id}",
+            userId: OtherUserId);
+        using var destinationResponse = await _client.SendAsync(destinationRequest);
+        await AssertTransactionResponseAsync(destinationResponse, transaction, "INR");
+    }
+
+    [Fact]
+    public async Task Customer_cannot_retrieve_a_transaction_involving_only_other_customers_accounts()
+    {
+        var otherSource = CreateAccount(OtherUserId, "INR");
+        var otherDestination = CreateAccount(OtherUserId, "INR");
+        var transaction = CreateTransaction(
+            TransactionType.Transfer,
+            otherSource.Id,
+            otherDestination.Id,
+            DateTimeOffset.UtcNow);
+        await SeedAsync([otherSource, otherDestination], [transaction]);
+
+        using var response = await GetAuthorizedAsync($"/api/transactions/{transaction.Id}");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Nonexistent_transaction_returns_not_found()
+    {
+        await SeedAsync([], []);
+
+        using var response = await GetAuthorizedAsync($"/api/transactions/{Guid.NewGuid()}");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Unauthenticated_individual_transaction_request_is_rejected()
+    {
+        using var response = await _client.GetAsync($"/api/transactions/{Guid.NewGuid()}");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Admin_cannot_retrieve_an_individual_transaction()
+    {
+        using var request = AuthorizedRequest(
+            HttpMethod.Get,
+            $"/api/transactions/{Guid.NewGuid()}",
+            "Admin");
+        using var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
     [Fact]
@@ -374,12 +494,13 @@ public sealed class TransactionHistoryApiTests : IClassFixture<AuthenticationApi
     private HttpRequestMessage AuthorizedRequest(
         HttpMethod method,
         string path,
-        string role = "Customer")
+        string role = "Customer",
+        Guid? userId = null)
     {
         var request = new HttpRequestMessage(method, path);
         request.Headers.Authorization = new AuthenticationHeaderValue(
             "Bearer",
-            CreateToken(AuthenticationApiFactory.UserId, role));
+            CreateToken(userId ?? AuthenticationApiFactory.UserId, role));
         return request;
     }
 
@@ -405,5 +526,45 @@ public sealed class TransactionHistoryApiTests : IClassFixture<AuthenticationApi
                 SecurityAlgorithms.HmacSha256));
 
         return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    private static async Task AssertTransactionResponseAsync(
+        HttpResponseMessage response,
+        Transaction transaction,
+        string currency)
+    {
+        Assert.True(
+            response.StatusCode == HttpStatusCode.OK,
+            await response.Content.ReadAsStringAsync());
+        var result = await response.Content.ReadFromJsonAsync<TransactionHistoryItemDto>();
+        Assert.NotNull(result);
+        Assert.Equal(transaction.Id, result.Id);
+        Assert.Equal(transaction.SourceAccountId, result.SourceAccountId);
+        Assert.Equal(transaction.DestinationAccountId, result.DestinationAccountId);
+        Assert.Equal(transaction.Amount, result.Amount);
+        Assert.Equal(currency, result.Currency);
+        Assert.Equal(transaction.Type, result.TransactionType);
+        Assert.Equal(transaction.Status, result.TransactionStatus);
+        Assert.Equal(transaction.Description, result.Description);
+        Assert.Equal(transaction.CreatedAt, result.CreatedAt);
+
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var actualFields = document.RootElement
+            .EnumerateObject()
+            .Select(property => property.Name)
+            .OrderBy(name => name, StringComparer.Ordinal);
+        var expectedFields = new[]
+        {
+            "amount",
+            "createdAt",
+            "currency",
+            "description",
+            "destinationAccountId",
+            "id",
+            "sourceAccountId",
+            "transactionStatus",
+            "transactionType"
+        }.OrderBy(name => name, StringComparer.Ordinal);
+        Assert.Equal(expectedFields, actualFields);
     }
 }
