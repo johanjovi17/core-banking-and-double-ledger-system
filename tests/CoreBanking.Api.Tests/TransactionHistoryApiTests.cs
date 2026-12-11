@@ -110,6 +110,270 @@ public sealed class TransactionHistoryApiTests : IClassFixture<AuthenticationApi
     }
 
     [Fact]
+    public async Task Account_id_filter_returns_only_transactions_involving_that_owned_account()
+    {
+        var firstAccount = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var secondAccount = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var otherAccount = CreateAccount(OtherUserId, "INR");
+        var firstDeposit = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            firstAccount.Id,
+            new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.Zero));
+        var secondWithdrawal = CreateTransaction(
+            TransactionType.Withdrawal,
+            secondAccount.Id,
+            null,
+            new DateTimeOffset(2026, 5, 1, 0, 1, 0, TimeSpan.Zero));
+        var accountTransfer = CreateTransaction(
+            TransactionType.Transfer,
+            firstAccount.Id,
+            secondAccount.Id,
+            new DateTimeOffset(2026, 5, 1, 0, 2, 0, TimeSpan.Zero));
+        var otherDeposit = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            otherAccount.Id,
+            new DateTimeOffset(2026, 5, 1, 0, 3, 0, TimeSpan.Zero));
+        await SeedAsync(
+            [firstAccount, secondAccount, otherAccount],
+            [firstDeposit, secondWithdrawal, accountTransfer, otherDeposit]);
+
+        using var response = await GetAuthorizedAsync(
+            $"/api/transactions?accountId={firstAccount.Id}");
+
+        var result = await ReadHistoryResponseAsync(response);
+        Assert.Equal(2, result.TotalCount);
+        Assert.Equal(
+            [accountTransfer.Id, firstDeposit.Id],
+            result.Items.Select(item => item.Id));
+    }
+
+    [Fact]
+    public async Task Type_filter_accepts_enum_names_case_insensitively()
+    {
+        var account = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var destination = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var deposit = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 2, 0, 0, 0, TimeSpan.Zero));
+        var withdrawal = CreateTransaction(
+            TransactionType.Withdrawal,
+            account.Id,
+            null,
+            new DateTimeOffset(2026, 5, 2, 0, 1, 0, TimeSpan.Zero));
+        var transfer = CreateTransaction(
+            TransactionType.Transfer,
+            account.Id,
+            destination.Id,
+            new DateTimeOffset(2026, 5, 2, 0, 2, 0, TimeSpan.Zero));
+        await SeedAsync([account, destination], [deposit, withdrawal, transfer]);
+
+        using var response = await GetAuthorizedAsync("/api/transactions?type=wItHdRaWaL");
+
+        var result = await ReadHistoryResponseAsync(response);
+        Assert.Equal(1, result.TotalCount);
+        Assert.Equal(withdrawal.Id, Assert.Single(result.Items).Id);
+    }
+
+    [Fact]
+    public async Task Status_filter_returns_only_transactions_with_the_requested_status()
+    {
+        var account = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var pending = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 3, 0, 0, 0, TimeSpan.Zero));
+        pending.Status = TransactionStatus.Pending;
+        var completed = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 3, 0, 1, 0, TimeSpan.Zero));
+        var failed = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 3, 0, 2, 0, TimeSpan.Zero));
+        failed.Status = TransactionStatus.Failed;
+        await SeedAsync([account], [pending, completed, failed]);
+
+        using var response = await GetAuthorizedAsync("/api/transactions?status=fAiLeD");
+
+        var result = await ReadHistoryResponseAsync(response);
+        Assert.Equal(1, result.TotalCount);
+        Assert.Equal(failed.Id, Assert.Single(result.Items).Id);
+    }
+
+    [Fact]
+    public async Task From_date_includes_transactions_from_utc_midnight_onward()
+    {
+        var account = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var beforeStart = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 4, 0, 0, 0, TimeSpan.Zero).AddTicks(-1));
+        var atStart = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 4, 0, 0, 0, TimeSpan.Zero));
+        var laterThatDay = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 4, 23, 59, 0, TimeSpan.Zero));
+        await SeedAsync([account], [beforeStart, atStart, laterThatDay]);
+
+        using var response = await GetAuthorizedAsync(
+            "/api/transactions?fromDate=2026-05-04");
+
+        var result = await ReadHistoryResponseAsync(response);
+        Assert.Equal(2, result.TotalCount);
+        Assert.Equal(
+            [laterThatDay.Id, atStart.Id],
+            result.Items.Select(item => item.Id));
+    }
+
+    [Fact]
+    public async Task To_date_includes_transactions_later_on_that_utc_date()
+    {
+        var account = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var atStart = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 5, 0, 0, 0, TimeSpan.Zero));
+        var lateOnDate = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 5, 23, 59, 59, TimeSpan.Zero).AddTicks(9_999_999));
+        var nextDay = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 6, 0, 0, 0, TimeSpan.Zero));
+        await SeedAsync([account], [atStart, lateOnDate, nextDay]);
+
+        using var response = await GetAuthorizedAsync(
+            "/api/transactions?toDate=2026-05-05");
+
+        var result = await ReadHistoryResponseAsync(response);
+        Assert.Equal(2, result.TotalCount);
+        Assert.Equal(
+            [lateOnDate.Id, atStart.Id],
+            result.Items.Select(item => item.Id));
+    }
+
+    [Fact]
+    public async Task Combined_filters_are_applied_together()
+    {
+        var account = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var destination = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var matching = CreateTransaction(
+            TransactionType.Transfer,
+            account.Id,
+            destination.Id,
+            new DateTimeOffset(2026, 5, 7, 12, 0, 0, TimeSpan.Zero));
+        var wrongType = CreateTransaction(
+            TransactionType.Deposit,
+            null,
+            account.Id,
+            new DateTimeOffset(2026, 5, 7, 13, 0, 0, TimeSpan.Zero));
+        var wrongStatus = CreateTransaction(
+            TransactionType.Transfer,
+            account.Id,
+            destination.Id,
+            new DateTimeOffset(2026, 5, 7, 14, 0, 0, TimeSpan.Zero));
+        wrongStatus.Status = TransactionStatus.Failed;
+        var wrongDate = CreateTransaction(
+            TransactionType.Transfer,
+            account.Id,
+            destination.Id,
+            new DateTimeOffset(2026, 5, 8, 0, 0, 0, TimeSpan.Zero));
+        await SeedAsync(
+            [account, destination],
+            [matching, wrongType, wrongStatus, wrongDate]);
+
+        using var response = await GetAuthorizedAsync(
+            $"/api/transactions?accountId={account.Id}&type=transfer&status=completed" +
+            "&fromDate=2026-05-07&toDate=2026-05-07");
+
+        var result = await ReadHistoryResponseAsync(response);
+        Assert.Equal(1, result.TotalCount);
+        Assert.Equal(matching.Id, Assert.Single(result.Items).Id);
+    }
+
+    [Fact]
+    public async Task Account_id_owned_by_another_customer_returns_empty_history()
+    {
+        var customerAccount = CreateAccount(AuthenticationApiFactory.UserId, "INR");
+        var otherAccount = CreateAccount(OtherUserId, "INR");
+        var crossCustomerTransfer = CreateTransaction(
+            TransactionType.Transfer,
+            customerAccount.Id,
+            otherAccount.Id,
+            new DateTimeOffset(2026, 5, 9, 0, 0, 0, TimeSpan.Zero));
+        await SeedAsync([customerAccount, otherAccount], [crossCustomerTransfer]);
+
+        using var response = await GetAuthorizedAsync(
+            $"/api/transactions?accountId={otherAccount.Id}");
+
+        var result = await ReadHistoryResponseAsync(response);
+        Assert.Equal(0, result.TotalCount);
+        Assert.Empty(result.Items);
+        Assert.Equal(1, result.Page);
+        Assert.Equal(20, result.PageSize);
+    }
+
+    [Theory]
+    [InlineData("?accountId=not-a-guid")]
+    public async Task Invalid_account_id_is_rejected(string query)
+    {
+        using var response = await GetAuthorizedAsync("/api/transactions" + query);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("?type=Cash")]
+    [InlineData("?type=100")]
+    [InlineData("?status=InProgress")]
+    [InlineData("?status=100")]
+    public async Task Invalid_type_or_status_is_rejected(string query)
+    {
+        using var response = await GetAuthorizedAsync("/api/transactions" + query);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("?fromDate=2026-02-30")]
+    [InlineData("?fromDate=2026-5-01")]
+    [InlineData("?toDate=not-a-date")]
+    [InlineData("?toDate=2026-05-01T00:00:00Z")]
+    public async Task Invalid_date_is_rejected(string query)
+    {
+        using var response = await GetAuthorizedAsync("/api/transactions" + query);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task From_date_after_to_date_is_rejected()
+    {
+        using var response = await GetAuthorizedAsync(
+            "/api/transactions?fromDate=2026-05-02&toDate=2026-05-01");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Customer_can_retrieve_their_deposit()
     {
         var account = CreateAccount(AuthenticationApiFactory.UserId, "INR");
@@ -526,6 +790,17 @@ public sealed class TransactionHistoryApiTests : IClassFixture<AuthenticationApi
                 SecurityAlgorithms.HmacSha256));
 
         return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    private static async Task<TransactionHistoryResponseDto> ReadHistoryResponseAsync(
+        HttpResponseMessage response)
+    {
+        Assert.True(
+            response.StatusCode == HttpStatusCode.OK,
+            await response.Content.ReadAsStringAsync());
+        var result = await response.Content.ReadFromJsonAsync<TransactionHistoryResponseDto>();
+        Assert.NotNull(result);
+        return result;
     }
 
     private static async Task AssertTransactionResponseAsync(

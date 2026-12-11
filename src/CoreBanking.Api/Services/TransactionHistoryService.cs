@@ -1,5 +1,6 @@
 using CoreBanking.Api.Data;
 using CoreBanking.Api.DTOs;
+using CoreBanking.Api.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace CoreBanking.Api.Services;
@@ -17,6 +18,11 @@ public sealed class TransactionHistoryService
         Guid customerId,
         int page,
         int pageSize,
+        Guid? accountId,
+        TransactionType? transactionType,
+        TransactionStatus? transactionStatus,
+        DateTimeOffset? fromDateUtc,
+        DateTimeOffset? toDateExclusiveUtc,
         CancellationToken cancellationToken = default)
     {
         if (page < 1)
@@ -36,6 +42,37 @@ public sealed class TransactionHistoryService
         }
 
         var transactions = GetTransactionsForCustomer(customerId);
+
+        if (accountId is { } requestedAccountId)
+        {
+            transactions = transactions.Where(transaction =>
+                (transaction.SourceAccountId == requestedAccountId
+                    && transaction.SourceAccount != null
+                    && transaction.SourceAccount.UserId == customerId)
+                || (transaction.DestinationAccountId == requestedAccountId
+                    && transaction.DestinationAccount != null
+                    && transaction.DestinationAccount.UserId == customerId));
+        }
+
+        if (transactionType is { } type)
+        {
+            transactions = transactions.Where(transaction => transaction.Type == type);
+        }
+
+        if (transactionStatus is { } status)
+        {
+            transactions = transactions.Where(transaction => transaction.Status == status);
+        }
+
+        if (fromDateUtc is { } from)
+        {
+            transactions = transactions.Where(transaction => transaction.CreatedAt >= from);
+        }
+
+        if (toDateExclusiveUtc is { } to)
+        {
+            transactions = transactions.Where(transaction => transaction.CreatedAt < to);
+        }
 
         var totalCount = await transactions.CountAsync(cancellationToken);
 
@@ -93,7 +130,7 @@ public sealed class TransactionHistoryService
             })
             .SingleOrDefaultAsync(cancellationToken);
 
-    private IQueryable<Models.Transaction> GetTransactionsForCustomer(Guid customerId) =>
+    private IQueryable<Transaction> GetTransactionsForCustomer(Guid customerId) =>
         _context.Transactions
             .AsNoTracking()
             .Where(transaction =>
