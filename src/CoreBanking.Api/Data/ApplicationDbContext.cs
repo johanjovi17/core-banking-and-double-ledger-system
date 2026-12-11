@@ -305,10 +305,20 @@ public class ApplicationDbContext : DbContext
                 .IsRequired()
                 .HasColumnType("bigint");
 
-            entity.Property(entry => entry.CreatedAt)
+            var ledgerEntryCreatedAt = entity.Property(entry => entry.CreatedAt)
                 .IsRequired()
-                .HasColumnType("timestamp with time zone")
-                .HasDefaultValueSql("CURRENT_TIMESTAMP");
+                .HasColumnType("timestamp with time zone");
+            if (Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite")
+            {
+                ledgerEntryCreatedAt.HasConversion(
+                    createdAt => createdAt.UtcDateTime.Ticks,
+                    utcTicks => new DateTimeOffset(utcTicks, TimeSpan.Zero))
+                    .ValueGeneratedNever();
+            }
+            else
+            {
+                ledgerEntryCreatedAt.HasDefaultValueSql("CURRENT_TIMESTAMP");
+            }
 
             entity.HasIndex(entry => entry.AccountId);
             entity.HasIndex(entry => entry.LedgerAccountId);
