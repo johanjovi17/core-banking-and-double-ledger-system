@@ -1,11 +1,14 @@
+using System.Text.Json;
 using CoreBanking.Api.Data;
 using CoreBanking.Api.DTOs;
 using CoreBanking.Api.Models;
 using CoreBanking.Api.Services;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 
 namespace CoreBanking.Api.Tests;
 
@@ -25,6 +28,8 @@ public sealed class DepositServiceTests
         Guid.Parse("30000000-0000-0000-0000-000000000001");
     private static readonly Guid ExistingTransactionId =
         Guid.Parse("40000000-0000-0000-0000-000000000001");
+    private static readonly JsonSerializerOptions ResponseJsonOptions =
+        new(JsonSerializerDefaults.Web);
 
     [Fact]
     public async Task Deposit_posts_balanced_entries_and_updates_both_balances()
@@ -35,19 +40,26 @@ public sealed class DepositServiceTests
             var result = await CreateService(context).DepositAsync(
                 CustomerId,
                 CustomerAccountId,
+                "successful-deposit",
                 new DepositRequestDto
                 {
                     Amount = 100_000,
                     Description = "Cash deposit"
                 });
 
-            Assert.NotEqual(Guid.Empty, result.Id);
-            Assert.Equal(CustomerAccountId, result.DestinationAccountId);
-            Assert.Equal(100_000L, result.Amount);
-            Assert.Equal("INR", result.Currency);
-            Assert.Equal(TransactionType.Deposit, result.Type);
-            Assert.Equal(TransactionStatus.Completed, result.Status);
-            Assert.Equal("Cash deposit", result.Description);
+            Assert.Equal(StatusCodes.Status201Created, result.StatusCode);
+            Assert.False(result.IsReplay);
+            var response = JsonSerializer.Deserialize<DepositResponseDto>(
+                result.ResponseBody,
+                ResponseJsonOptions);
+            Assert.NotNull(response);
+            Assert.NotEqual(Guid.Empty, response.Id);
+            Assert.Equal(CustomerAccountId, response.DestinationAccountId);
+            Assert.Equal(100_000L, response.Amount);
+            Assert.Equal("INR", response.Currency);
+            Assert.Equal(TransactionType.Deposit, response.Type);
+            Assert.Equal(TransactionStatus.Completed, response.Status);
+            Assert.Equal("Cash deposit", response.Description);
         }
 
         await using var verification = database.CreateContext();
@@ -81,6 +93,103 @@ public sealed class DepositServiceTests
         Assert.Equal(100_250L, cashAccount.Balance);
     }
 
+    [Fact]
+    public async Task Replaying_completed_deposit_returns_stored_body_without_posting_again()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        const string idempotencyKey = "service-replay-key";
+        string originalResponseBody;
+
+        await using (var context = database.CreateContext())
+        {
+            var firstResult = await CreateService(context).DepositAsync(
+                CustomerId,
+                CustomerAccountId,
+                idempotencyKey,
+                new DepositRequestDto { Amount = 100, Description = "Same request" });
+            originalResponseBody = firstResult.ResponseBody;
+            Assert.False(firstResult.IsReplay);
+        }
+
+        await using (var context = database.CreateContext())
+        {
+            var replay = await CreateService(context).DepositAsync(
+                CustomerId,
+                CustomerAccountId,
+                idempotencyKey,
+                new DepositRequestDto { Amount = 100, Description = "Same request" });
+
+            Assert.True(replay.IsReplay);
+            Assert.Equal(StatusCodes.Status201Created, replay.StatusCode);
+            Assert.Equal(originalResponseBody, replay.ResponseBody);
+        }
+
+        await using var verification = database.CreateContext();
+        Assert.Equal(2, await verification.Transactions.CountAsync());
+        Assert.Equal(4, await verification.LedgerEntries.CountAsync());
+        Assert.Equal(1, await verification.IdempotencyRecords.CountAsync());
+        Assert.Equal(
+            600,
+            (await verification.Accounts.SingleAsync(
+                account => account.Id == CustomerAccountId)).Balance);
+        Assert.Equal(
+            350,
+            (await verification.LedgerAccounts.SingleAsync(
+                account => account.Id == CashAccountId)).Balance);
+    }
+
+    [Fact]
+    public async Task Completion_failure_rolls_back_deposit_and_idempotency_record()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await using (var context = database.CreateContext(new CompletionFailureInterceptor()))
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                CreateService(context).DepositAsync(
+                    CustomerId,
+                    CustomerAccountId,
+                    "completion-failure",
+                    new DepositRequestDto { Amount = 100 }));
+        }
+
+        await AssertUnchangedAsync(database);
+    }
+
+    [Fact]
+    public async Task Retry_required_claim_failure_rolls_back_without_processing_deposit()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        const string idempotencyKey = "retry-required";
+        await using (var setupContext = database.CreateContext())
+        {
+            setupContext.IdempotencyRecords.Add(new IdempotencyRecord
+            {
+                Id = Guid.NewGuid(),
+                UserId = CustomerId,
+                IdempotencyKey = idempotencyKey,
+                RequestHash = new string('A', 64),
+                Status = IdempotencyRecordStatus.InProgress,
+                CreatedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddHours(24)
+            });
+            await setupContext.SaveChangesAsync();
+        }
+
+        var interceptor = new HideFirstIdempotencyRecordReadInterceptor();
+        interceptor.ArmNextRead();
+        await using (var context = database.CreateContext(interceptor))
+        {
+            await Assert.ThrowsAsync<IdempotencyClaimRetryRequiredException>(() =>
+                CreateService(context).DepositAsync(
+                    CustomerId,
+                    CustomerAccountId,
+                    idempotencyKey,
+                    new DepositRequestDto { Amount = 100 }));
+        }
+
+        await AssertUnchangedAsync(database, expectedIdempotencyRecordCount: 1);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
@@ -94,6 +203,7 @@ public sealed class DepositServiceTests
                 CreateService(context).DepositAsync(
                     CustomerId,
                     CustomerAccountId,
+                    $"invalid-amount-{amount}",
                     new DepositRequestDto { Amount = amount }));
             Assert.Equal(DepositError.InvalidAmount, exception.Error);
         }
@@ -161,6 +271,7 @@ public sealed class DepositServiceTests
                 CreateService(context).DepositAsync(
                     CustomerId,
                     CustomerAccountId,
+                    "posting-failure",
                     new DepositRequestDto { Amount = 100 }));
         }
 
@@ -175,7 +286,15 @@ public sealed class DepositServiceTests
                 ["Deposits:CashLedgerAccountCodes:INR"] = "CASH-INR"
             })
             .Build();
-        return new DepositService(context, new LedgerPostingService(context), settings);
+        var idempotencyCoordinator = new IdempotencyCoordinator(
+            context,
+            Options.Create(new IdempotencyOptions()));
+        return new DepositService(
+            context,
+            new LedgerPostingService(context),
+            settings,
+            idempotencyCoordinator,
+            new RequestHashService());
     }
 
     private static async Task AssertDepositFailureAsync(
@@ -188,11 +307,14 @@ public sealed class DepositServiceTests
             CreateService(context).DepositAsync(
                 CustomerId,
                 accountId,
+                Guid.NewGuid().ToString("N"),
                 new DepositRequestDto { Amount = 100 }));
         Assert.Equal(expectedError, exception.Error);
     }
 
-    private static async Task AssertUnchangedAsync(TestDatabase database)
+    private static async Task AssertUnchangedAsync(
+        TestDatabase database,
+        int expectedIdempotencyRecordCount = 0)
     {
         await using var context = database.CreateContext();
         var customerAccount = await context.Accounts
@@ -208,6 +330,9 @@ public sealed class DepositServiceTests
         Assert.Equal(250L, cashAccount.Balance);
         Assert.Equal(2L, cashAccount.Version);
         Assert.Equal(1, await context.Transactions.CountAsync());
+        Assert.Equal(
+            expectedIdempotencyRecordCount,
+            await context.IdempotencyRecords.CountAsync());
         Assert.Equal(2, existingEntries.Length);
         Assert.Contains(existingEntries, entry =>
             entry.LedgerAccountId == CashAccountId
@@ -362,6 +487,25 @@ public sealed class DepositServiceTests
                 ? ValueTask.FromException<InterceptionResult<int>>(
                     new DbUpdateConcurrencyException("Simulated posting failure."))
                 : ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class CompletionFailureInterceptor : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context?.ChangeTracker
+                    .Entries<IdempotencyRecord>()
+                    .Any(entry => entry.State == EntityState.Modified) == true)
+            {
+                return ValueTask.FromException<InterceptionResult<int>>(
+                    new InvalidOperationException("Simulated completion failure."));
+            }
+
+            return ValueTask.FromResult(result);
         }
     }
 }

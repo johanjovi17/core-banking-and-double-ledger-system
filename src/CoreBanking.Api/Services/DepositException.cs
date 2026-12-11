@@ -5,7 +5,9 @@ public enum DepositError
     InvalidAmount,
     AccountNotFound,
     AccountNotActive,
-    CashLedgerAccountUnavailable
+    CashLedgerAccountUnavailable,
+    IdempotencyConflict,
+    IdempotencyInProgress
 }
 
 public sealed class DepositException : Exception
@@ -18,6 +20,10 @@ public sealed class DepositException : Exception
             DepositError.AccountNotActive => "Deposits are not allowed for this account.",
             DepositError.CashLedgerAccountUnavailable =>
                 "The cash ledger account is not configured for deposits.",
+            DepositError.IdempotencyConflict =>
+                "The idempotency key was already used with a different deposit request.",
+            DepositError.IdempotencyInProgress =>
+                "A deposit with this idempotency key is already in progress.",
             _ => "The deposit could not be processed."
         })
     {

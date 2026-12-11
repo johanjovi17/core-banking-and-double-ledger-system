@@ -46,6 +46,8 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
 
     public RefreshClaimBarrierInterceptor RefreshClaimBarrier { get; } = new();
 
+    public HideFirstIdempotencyRecordReadInterceptor IdempotencyReadInterceptor { get; } = new();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder
@@ -81,7 +83,8 @@ public sealed class AuthenticationApiFactory : WebApplicationFactory<Program>, I
             }
 
             services.AddDbContext<ApplicationDbContext>(options =>
-                options.UseSqlite(_connectionString).AddInterceptors(RefreshClaimBarrier));
+                options.UseSqlite(_connectionString)
+                    .AddInterceptors(RefreshClaimBarrier, IdempotencyReadInterceptor));
             services.AddControllers().AddApplicationPart(typeof(ProtectedTestController).Assembly);
         });
     }

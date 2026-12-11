@@ -98,6 +98,7 @@ public sealed class AccountsController : ControllerBase
     [HttpPost("{accountId:guid}/deposits")]
     public async Task<ActionResult<DepositResponseDto>> Deposit(
         Guid accountId,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
         DepositRequestDto request,
         CancellationToken cancellationToken)
     {
@@ -112,9 +113,15 @@ public sealed class AccountsController : ControllerBase
             var deposit = await _depositService.DepositAsync(
                 userId,
                 accountId,
+                idempotencyKey,
                 request,
                 cancellationToken);
-            return StatusCode(StatusCodes.Status201Created, deposit);
+            return new ContentResult
+            {
+                StatusCode = deposit.StatusCode,
+                ContentType = "application/json; charset=utf-8",
+                Content = deposit.ResponseBody
+            };
         }
         catch (DepositException exception)
         {
@@ -131,6 +138,12 @@ public sealed class AccountsController : ControllerBase
                     Status = StatusCodes.Status409Conflict,
                     Title = exception.Message
                 }),
+                DepositError.IdempotencyConflict
+                    or DepositError.IdempotencyInProgress => Conflict(new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = exception.Message
+                }),
                 DepositError.CashLedgerAccountUnavailable => Problem(
                     statusCode: StatusCodes.Status500InternalServerError,
                     title: "Unable to process the deposit at this time."),
@@ -138,6 +151,20 @@ public sealed class AccountsController : ControllerBase
                     statusCode: StatusCodes.Status500InternalServerError,
                     title: "Unable to process the deposit at this time.")
             };
+        }
+        catch (IdempotencyValidationException exception)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = exception.Message
+            });
+        }
+        catch (IdempotencyClaimRetryRequiredException)
+        {
+            return Problem(
+                statusCode: StatusCodes.Status503ServiceUnavailable,
+                title: "The deposit could not be safely claimed. Retry the request.");
         }
         catch (LedgerPostingConflictException)
         {
