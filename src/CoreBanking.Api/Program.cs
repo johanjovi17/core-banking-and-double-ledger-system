@@ -48,6 +48,7 @@ builder.Services.AddScoped<TransferService>();
 builder.Services.AddScoped<TransactionReversalService>();
 builder.Services.AddScoped<TransactionHistoryService>();
 builder.Services.AddScoped<LedgerReconciliationService>();
+builder.Services.AddScoped<TransactionReconciliationService>();
 builder.Services.AddSingleton(jwtSettings);
 builder.Services.AddSingleton(refreshTokenCookieSettings);
 
