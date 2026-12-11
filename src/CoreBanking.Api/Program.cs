@@ -28,6 +28,13 @@ builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddScoped<UserRegistrationService>();
 builder.Services.AddScoped<RefreshTokenService>();
 builder.Services.AddScoped<AuthenticationService>();
+builder.Services.AddSingleton<RequestHashService>();
+builder.Services.AddOptions<IdempotencyOptions>()
+    .Bind(builder.Configuration.GetSection("Idempotency"))
+    .Validate(options => options.RetentionPeriod > TimeSpan.Zero,
+        "Idempotency retention period must be positive.")
+    .ValidateOnStart();
+builder.Services.AddScoped<IdempotencyCoordinator>();
 builder.Services.AddSingleton<IAccountNumberGenerator, AccountNumberGenerator>();
 builder.Services.AddScoped<AccountCreationService>();
 builder.Services.AddScoped<AccountRetrievalService>();
