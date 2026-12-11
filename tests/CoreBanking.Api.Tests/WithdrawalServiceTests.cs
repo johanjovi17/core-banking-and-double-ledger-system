@@ -1,11 +1,14 @@
+using System.Text.Json;
 using CoreBanking.Api.Data;
 using CoreBanking.Api.DTOs;
 using CoreBanking.Api.Models;
 using CoreBanking.Api.Services;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 
 namespace CoreBanking.Api.Tests;
 
@@ -23,36 +26,44 @@ public sealed class WithdrawalServiceTests
         Guid.Parse("62000000-0000-0000-0000-000000000003");
     private static readonly Guid CashAccountId =
         Guid.Parse("63000000-0000-0000-0000-000000000001");
+    private static readonly JsonSerializerOptions ResponseJsonOptions =
+        new(JsonSerializerDefaults.Web);
 
     [Fact]
     public async Task Withdrawal_posts_balanced_entries_and_decreases_both_balances()
     {
         await using var database = await TestDatabase.CreateAsync();
-        WithdrawalResponseDto result;
+        WithdrawalResponseDto response;
         await using (var context = database.CreateContext())
         {
-            result = await CreateService(context).WithdrawAsync(
+            var result = await CreateService(context).WithdrawAsync(
                 CustomerId,
                 CustomerAccountId,
+                "successful-withdrawal",
                 new WithdrawalRequestDto { Amount = 100, Description = "Cash withdrawal" });
+            Assert.Equal(StatusCodes.Status201Created, result.StatusCode);
+            Assert.False(result.IsReplay);
+            response = JsonSerializer.Deserialize<WithdrawalResponseDto>(
+                result.ResponseBody,
+                ResponseJsonOptions)!;
         }
 
         await using var verification = database.CreateContext();
-        var transaction = await verification.Transactions.SingleAsync(item => item.Id == result.Id);
+        var transaction = await verification.Transactions.SingleAsync(item => item.Id == response.Id);
         var entries = await verification.LedgerEntries
-            .Where(entry => entry.TransactionId == result.Id)
+            .Where(entry => entry.TransactionId == response.Id)
             .ToArrayAsync();
         var customer = await verification.Accounts
             .SingleAsync(account => account.Id == CustomerAccountId);
         var cash = await verification.LedgerAccounts
             .SingleAsync(account => account.Id == CashAccountId);
 
-        Assert.Equal(CustomerAccountId, result.SourceAccountId);
-        Assert.Equal(100L, result.Amount);
-        Assert.Equal("INR", result.Currency);
-        Assert.Equal(TransactionType.Withdrawal, result.Type);
-        Assert.Equal(TransactionStatus.Completed, result.Status);
-        Assert.Equal("Cash withdrawal", result.Description);
+        Assert.Equal(CustomerAccountId, response.SourceAccountId);
+        Assert.Equal(100L, response.Amount);
+        Assert.Equal("INR", response.Currency);
+        Assert.Equal(TransactionType.Withdrawal, response.Type);
+        Assert.Equal(TransactionStatus.Completed, response.Status);
+        Assert.Equal("Cash withdrawal", response.Description);
         Assert.Equal(TransactionType.Withdrawal, transaction.Type);
         Assert.Equal(TransactionStatus.Completed, transaction.Status);
         Assert.Equal(CustomerAccountId, transaction.SourceAccountId);
@@ -74,6 +85,51 @@ public sealed class WithdrawalServiceTests
         Assert.Equal(4L, customer.Version);
         Assert.Equal(150L, cash.Balance);
         Assert.Equal(3L, cash.Version);
+    }
+
+    [Fact]
+    public async Task Replaying_completed_withdrawal_returns_stored_body_without_posting_again()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        const string idempotencyKey = "service-withdrawal-replay";
+        string originalResponseBody;
+
+        await using (var context = database.CreateContext())
+        {
+            var first = await CreateService(context).WithdrawAsync(
+                CustomerId,
+                CustomerAccountId,
+                idempotencyKey,
+                new WithdrawalRequestDto { Amount = 100, Description = "Same request" });
+            originalResponseBody = first.ResponseBody;
+            Assert.False(first.IsReplay);
+        }
+
+        await using (var context = database.CreateContext())
+        {
+            var replay = await CreateService(context).WithdrawAsync(
+                CustomerId,
+                CustomerAccountId,
+                idempotencyKey,
+                new WithdrawalRequestDto { Amount = 100, Description = "Same request" });
+
+            Assert.True(replay.IsReplay);
+            Assert.Equal(StatusCodes.Status201Created, replay.StatusCode);
+            Assert.Equal(originalResponseBody, replay.ResponseBody);
+        }
+
+        await using var verification = database.CreateContext();
+        Assert.Single(await verification.Transactions.ToListAsync());
+        Assert.Equal(2, await verification.LedgerEntries.CountAsync());
+        Assert.Single(await verification.IdempotencyRecords.ToListAsync());
+        Assert.Equal(
+            400,
+            (await verification.Accounts.SingleAsync(
+                account => account.Id == CustomerAccountId)).Balance);
+        Assert.Equal(
+            150,
+            (await verification.LedgerAccounts.SingleAsync(
+                account => account.Id == CashAccountId)).Balance);
     }
 
     [Theory]
@@ -162,10 +218,63 @@ public sealed class WithdrawalServiceTests
                 CreateService(context).WithdrawAsync(
                     CustomerId,
                     CustomerAccountId,
+                    "posting-failure",
                     new WithdrawalRequestDto { Amount = 100 }));
         }
 
         await AssertUnchangedAsync(database);
+    }
+
+    [Fact]
+    public async Task Completion_failure_rolls_back_withdrawal_and_idempotency_record()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await using (var context = database.CreateContext(new CompletionFailureInterceptor()))
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                CreateService(context).WithdrawAsync(
+                    CustomerId,
+                    CustomerAccountId,
+                    "completion-failure",
+                    new WithdrawalRequestDto { Amount = 100 }));
+        }
+
+        await AssertUnchangedAsync(database);
+    }
+
+    [Fact]
+    public async Task Retry_required_claim_failure_rolls_back_without_processing_withdrawal()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        const string idempotencyKey = "retry-required";
+        await using (var setupContext = database.CreateContext())
+        {
+            setupContext.IdempotencyRecords.Add(new IdempotencyRecord
+            {
+                Id = Guid.NewGuid(),
+                UserId = CustomerId,
+                IdempotencyKey = idempotencyKey,
+                RequestHash = new string('A', 64),
+                Status = IdempotencyRecordStatus.InProgress,
+                CreatedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddHours(24)
+            });
+            await setupContext.SaveChangesAsync();
+        }
+
+        var interceptor = new HideFirstIdempotencyRecordReadInterceptor();
+        interceptor.ArmNextRead();
+        await using (var context = database.CreateContext(interceptor))
+        {
+            await Assert.ThrowsAsync<IdempotencyClaimRetryRequiredException>(() =>
+                CreateService(context).WithdrawAsync(
+                    CustomerId,
+                    CustomerAccountId,
+                    idempotencyKey,
+                    new WithdrawalRequestDto { Amount = 100 }));
+        }
+
+        await AssertUnchangedAsync(database, expectedIdempotencyRecordCount: 1);
     }
 
     [Fact]
@@ -178,6 +287,7 @@ public sealed class WithdrawalServiceTests
                 CreateService(context).WithdrawAsync(
                     CustomerId,
                     CustomerAccountId,
+                    "concurrent-posting-conflict",
                     new WithdrawalRequestDto { Amount = 100 }));
         }
 
@@ -192,7 +302,12 @@ public sealed class WithdrawalServiceTests
                 ["Deposits:CashLedgerAccountCodes:INR"] = "CASH-INR"
             })
             .Build();
-        return new WithdrawalService(context, new LedgerPostingService(context), configuration);
+        return new WithdrawalService(
+            context,
+            new LedgerPostingService(context),
+            configuration,
+            new IdempotencyCoordinator(context, Options.Create(new IdempotencyOptions())),
+            new RequestHashService());
     }
 
     private static async Task AssertWithdrawalFailureAsync(
@@ -206,13 +321,15 @@ public sealed class WithdrawalServiceTests
             CreateService(context).WithdrawAsync(
                 CustomerId,
                 accountId,
+                Guid.NewGuid().ToString("N"),
                 new WithdrawalRequestDto { Amount = amount }));
         Assert.Equal(expectedError, exception.Error);
     }
 
     private static async Task AssertUnchangedAsync(
         TestDatabase database,
-        long expectedCashBalance = 250)
+        long expectedCashBalance = 250,
+        int expectedIdempotencyRecordCount = 0)
     {
         await using var context = database.CreateContext();
         var customer = await context.Accounts.SingleAsync(account => account.Id == CustomerAccountId);
@@ -223,6 +340,9 @@ public sealed class WithdrawalServiceTests
         Assert.Equal(2L, cash.Version);
         Assert.Empty(await context.Transactions.ToListAsync());
         Assert.Empty(await context.LedgerEntries.ToListAsync());
+        Assert.Equal(
+            expectedIdempotencyRecordCount,
+            await context.IdempotencyRecords.CountAsync());
     }
 
     public enum CashAccountState
@@ -346,6 +466,25 @@ public sealed class WithdrawalServiceTests
                     new DbUpdateConcurrencyException(
                         "Simulated competing account update during withdrawal posting."))
                 : ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class CompletionFailureInterceptor : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context?.ChangeTracker
+                    .Entries<IdempotencyRecord>()
+                    .Any(entry => entry.State == EntityState.Modified) == true)
+            {
+                return ValueTask.FromException<InterceptionResult<int>>(
+                    new InvalidOperationException("Simulated completion failure."));
+            }
+
+            return ValueTask.FromResult(result);
         }
     }
 }

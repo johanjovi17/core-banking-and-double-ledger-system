@@ -7,7 +7,9 @@ public enum WithdrawalError
     AccountNotActive,
     InsufficientCustomerBalance,
     CashLedgerAccountUnavailable,
-    InsufficientCashBalance
+    InsufficientCashBalance,
+    IdempotencyConflict,
+    IdempotencyInProgress
 }
 
 public sealed class WithdrawalException : Exception
@@ -24,6 +26,10 @@ public sealed class WithdrawalException : Exception
                 "The cash ledger account is not configured for withdrawals.",
             WithdrawalError.InsufficientCashBalance =>
                 "The cash ledger account has insufficient balance.",
+            WithdrawalError.IdempotencyConflict =>
+                "The idempotency key was already used for a different withdrawal request.",
+            WithdrawalError.IdempotencyInProgress =>
+                "A withdrawal with this idempotency key is already in progress.",
             _ => "The withdrawal could not be processed."
         })
     {

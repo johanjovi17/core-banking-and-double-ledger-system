@@ -1,6 +1,8 @@
 using CoreBanking.Api.Data;
 using CoreBanking.Api.DTOs;
 using CoreBanking.Api.Models;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
@@ -8,26 +10,36 @@ namespace CoreBanking.Api.Services;
 
 public sealed class WithdrawalService
 {
+    private const int CreatedStatusCode = StatusCodes.Status201Created;
     private const string CashLedgerAccountCodesConfigurationKey =
         "Deposits:CashLedgerAccountCodes";
+    private static readonly JsonSerializerOptions ResponseJsonOptions =
+        new(JsonSerializerDefaults.Web);
 
     private readonly ApplicationDbContext _context;
     private readonly LedgerPostingService _ledgerPostingService;
     private readonly IConfiguration _configuration;
+    private readonly IdempotencyCoordinator _idempotencyCoordinator;
+    private readonly RequestHashService _requestHashService;
 
     public WithdrawalService(
         ApplicationDbContext context,
         LedgerPostingService ledgerPostingService,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IdempotencyCoordinator idempotencyCoordinator,
+        RequestHashService requestHashService)
     {
         _context = context;
         _ledgerPostingService = ledgerPostingService;
         _configuration = configuration;
+        _idempotencyCoordinator = idempotencyCoordinator;
+        _requestHashService = requestHashService;
     }
 
-    public async Task<WithdrawalResponseDto> WithdrawAsync(
+    public async Task<WithdrawalServiceResult> WithdrawAsync(
         Guid customerId,
         Guid accountId,
+        string? idempotencyKey,
         WithdrawalRequestDto request,
         CancellationToken cancellationToken = default)
     {
@@ -36,6 +48,42 @@ public sealed class WithdrawalService
 
         try
         {
+            var canonicalRequest = JsonSerializer.Serialize(
+                new CanonicalWithdrawalRequest(
+                    "Withdrawal",
+                    accountId,
+                    request.Amount,
+                    request.Description));
+            var requestHash = _requestHashService.ComputeHash(canonicalRequest);
+            var claim = await _idempotencyCoordinator.ClaimAsync(
+                customerId,
+                idempotencyKey,
+                requestHash,
+                cancellationToken);
+
+            switch (claim.Outcome)
+            {
+                case IdempotencyClaimOutcome.Replay:
+                    await databaseTransaction.RollbackAsync(CancellationToken.None);
+                    return new WithdrawalServiceResult(
+                        claim.ResponseStatusCode
+                            ?? throw new InvalidOperationException(
+                                "A replayed withdrawal has no stored response status code."),
+                        claim.ResponseBody
+                            ?? throw new InvalidOperationException(
+                                "A replayed withdrawal has no stored response body."),
+                        IsReplay: true);
+                case IdempotencyClaimOutcome.Conflict:
+                    throw new WithdrawalException(WithdrawalError.IdempotencyConflict);
+                case IdempotencyClaimOutcome.InProgress:
+                    throw new WithdrawalException(WithdrawalError.IdempotencyInProgress);
+                case IdempotencyClaimOutcome.Acquired:
+                    break;
+                default:
+                    throw new InvalidOperationException(
+                        $"Unknown idempotency outcome: {claim.Outcome}.");
+            }
+
             if (request.Amount <= 0)
             {
                 throw new WithdrawalException(WithdrawalError.InvalidAmount);
@@ -117,9 +165,7 @@ public sealed class WithdrawalService
                 ],
                 cancellationToken);
 
-            await databaseTransaction.CommitAsync(cancellationToken);
-
-            return new WithdrawalResponseDto
+            var response = new WithdrawalResponseDto
             {
                 Id = transaction.Id,
                 SourceAccountId = account.Id,
@@ -130,6 +176,19 @@ public sealed class WithdrawalService
                 Description = transaction.Description,
                 CreatedAt = transaction.CreatedAt
             };
+            var responseBody = JsonSerializer.Serialize(response, ResponseJsonOptions);
+            await _idempotencyCoordinator.CompleteAsync(
+                claim.Record,
+                CreatedStatusCode,
+                responseBody,
+                cancellationToken);
+
+            await databaseTransaction.CommitAsync(cancellationToken);
+
+            return new WithdrawalServiceResult(
+                CreatedStatusCode,
+                responseBody,
+                IsReplay: false);
         }
         catch
         {
@@ -137,4 +196,10 @@ public sealed class WithdrawalService
             throw;
         }
     }
+
+    private sealed record CanonicalWithdrawalRequest(
+        string Operation,
+        Guid AccountId,
+        long Amount,
+        string? Description);
 }

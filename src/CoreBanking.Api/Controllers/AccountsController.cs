@@ -195,6 +195,7 @@ public sealed class AccountsController : ControllerBase
     [HttpPost("{accountId:guid}/withdrawals")]
     public async Task<ActionResult<WithdrawalResponseDto>> Withdraw(
         Guid accountId,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
         WithdrawalRequestDto request,
         CancellationToken cancellationToken)
     {
@@ -209,9 +210,15 @@ public sealed class AccountsController : ControllerBase
             var withdrawal = await _withdrawalService.WithdrawAsync(
                 userId,
                 accountId,
+                idempotencyKey,
                 request,
                 cancellationToken);
-            return StatusCode(StatusCodes.Status201Created, withdrawal);
+            return new ContentResult
+            {
+                StatusCode = withdrawal.StatusCode,
+                ContentType = "application/json; charset=utf-8",
+                Content = withdrawal.ResponseBody
+            };
         }
         catch (WithdrawalException exception)
         {
@@ -229,7 +236,9 @@ public sealed class AccountsController : ControllerBase
                     Title = exception.Message
                 }),
                 WithdrawalError.InsufficientCustomerBalance
-                    or WithdrawalError.InsufficientCashBalance => Conflict(new ProblemDetails
+                    or WithdrawalError.InsufficientCashBalance
+                    or WithdrawalError.IdempotencyConflict
+                    or WithdrawalError.IdempotencyInProgress => Conflict(new ProblemDetails
                 {
                     Status = StatusCodes.Status409Conflict,
                     Title = exception.Message
@@ -241,6 +250,20 @@ public sealed class AccountsController : ControllerBase
                     statusCode: StatusCodes.Status500InternalServerError,
                     title: "Unable to process the withdrawal at this time.")
             };
+        }
+        catch (IdempotencyValidationException exception)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = exception.Message
+            });
+        }
+        catch (IdempotencyClaimRetryRequiredException)
+        {
+            return Problem(
+                statusCode: StatusCodes.Status503ServiceUnavailable,
+                title: "The withdrawal could not be safely claimed. Retry the request.");
         }
         catch (LedgerPostingConflictException)
         {
