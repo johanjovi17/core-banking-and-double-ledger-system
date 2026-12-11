@@ -355,10 +355,21 @@ public class ApplicationDbContext : DbContext
             entity.Property(transaction => transaction.Description)
                 .HasMaxLength(500);
 
-            entity.Property(transaction => transaction.CreatedAt)
+            var transactionCreatedAt = entity.Property(transaction => transaction.CreatedAt)
                 .IsRequired()
-                .HasColumnType("timestamp with time zone")
-                .HasDefaultValueSql("CURRENT_TIMESTAMP");
+                .HasColumnType("timestamp with time zone");
+            if (Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite")
+            {
+                // SQLite cannot order DateTimeOffset values, so tests store UTC ticks for server-side paging.
+                transactionCreatedAt.HasConversion(
+                    createdAt => createdAt.UtcDateTime.Ticks,
+                    utcTicks => new DateTimeOffset(utcTicks, TimeSpan.Zero))
+                    .ValueGeneratedNever();
+            }
+            else
+            {
+                transactionCreatedAt.HasDefaultValueSql("CURRENT_TIMESTAMP");
+            }
 
             entity.HasIndex(transaction => transaction.SourceAccountId);
             entity.HasIndex(transaction => transaction.DestinationAccountId);
