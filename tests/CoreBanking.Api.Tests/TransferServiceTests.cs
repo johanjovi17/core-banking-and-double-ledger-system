@@ -1,10 +1,13 @@
+using System.Text.Json;
 using CoreBanking.Api.Data;
 using CoreBanking.Api.DTOs;
 using CoreBanking.Api.Models;
 using CoreBanking.Api.Services;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Options;
 
 namespace CoreBanking.Api.Tests;
 
@@ -26,43 +29,53 @@ public sealed class TransferServiceTests
         Guid.Parse("72000000-0000-0000-0000-000000000005");
     private static readonly Guid UsdDestinationAccountId =
         Guid.Parse("72000000-0000-0000-0000-000000000006");
+    private static readonly Guid CashAccountId =
+        Guid.Parse("73000000-0000-0000-0000-000000000001");
+    private static readonly JsonSerializerOptions ResponseJsonOptions =
+        new(JsonSerializerDefaults.Web);
 
     [Fact]
     public async Task Transfer_posts_two_entries_and_updates_both_customer_balances()
     {
         await using var database = await TestDatabase.CreateAsync();
-        TransferResponseDto result;
+        TransferResponseDto response;
         await using (var context = database.CreateContext())
         {
-            result = await CreateService(context).TransferAsync(
+            var result = await CreateService(context).TransferAsync(
                 CustomerId,
                 SourceAccountId,
+                "successful-transfer",
                 new TransferRequestDto
                 {
                     DestinationAccountId = DestinationAccountId,
                     Amount = 200,
                     Description = "Own account transfer"
                 });
+            Assert.Equal(StatusCodes.Status201Created, result.StatusCode);
+            Assert.False(result.IsReplay);
+            response = JsonSerializer.Deserialize<TransferResponseDto>(
+                result.ResponseBody,
+                ResponseJsonOptions)!;
         }
 
         await using var verification = database.CreateContext();
         var transaction = await verification.Transactions
-            .SingleAsync(item => item.Id == result.Id);
+            .SingleAsync(item => item.Id == response.Id);
         var entries = await verification.LedgerEntries
-            .Where(entry => entry.TransactionId == result.Id)
+            .Where(entry => entry.TransactionId == response.Id)
             .ToArrayAsync();
         var source = await verification.Accounts
             .SingleAsync(account => account.Id == SourceAccountId);
         var destination = await verification.Accounts
             .SingleAsync(account => account.Id == DestinationAccountId);
 
-        Assert.Equal(SourceAccountId, result.SourceAccountId);
-        Assert.Equal(DestinationAccountId, result.DestinationAccountId);
-        Assert.Equal(200L, result.Amount);
-        Assert.Equal("INR", result.Currency);
-        Assert.Equal(TransactionType.Transfer, result.Type);
-        Assert.Equal(TransactionStatus.Completed, result.Status);
-        Assert.Equal("Own account transfer", result.Description);
+        Assert.Equal(SourceAccountId, response.SourceAccountId);
+        Assert.Equal(DestinationAccountId, response.DestinationAccountId);
+        Assert.Equal(200L, response.Amount);
+        Assert.Equal("INR", response.Currency);
+        Assert.Equal(TransactionType.Transfer, response.Type);
+        Assert.Equal(TransactionStatus.Completed, response.Status);
+        Assert.Equal("Own account transfer", response.Description);
         Assert.Equal(SourceAccountId, transaction.SourceAccountId);
         Assert.Equal(DestinationAccountId, transaction.DestinationAccountId);
         Assert.Equal(200L, transaction.Amount);
@@ -91,6 +104,71 @@ public sealed class TransferServiceTests
         Assert.Equal(2L, source.Version);
         Assert.Equal(450L, destination.Balance);
         Assert.Equal(2L, destination.Version);
+        Assert.Equal(
+            350L,
+            (await verification.LedgerAccounts
+                .SingleAsync(account => account.Id == CashAccountId)).Balance);
+    }
+
+    [Fact]
+    public async Task Replaying_completed_transfer_returns_stored_body_without_posting_again()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        const string idempotencyKey = "service-transfer-replay";
+        const long amount = 200;
+        const string description = "Same transfer";
+        string originalResponseBody;
+
+        await using (var context = database.CreateContext())
+        {
+            var first = await CreateService(context).TransferAsync(
+                CustomerId,
+                SourceAccountId,
+                idempotencyKey,
+                new TransferRequestDto
+                {
+                    DestinationAccountId = DestinationAccountId,
+                    Amount = amount,
+                    Description = description
+                });
+            originalResponseBody = first.ResponseBody;
+            Assert.False(first.IsReplay);
+        }
+
+        await using (var context = database.CreateContext())
+        {
+            var replay = await CreateService(context).TransferAsync(
+                CustomerId,
+                SourceAccountId,
+                idempotencyKey,
+                new TransferRequestDto
+                {
+                    DestinationAccountId = DestinationAccountId,
+                    Amount = amount,
+                    Description = description
+                });
+
+            Assert.True(replay.IsReplay);
+            Assert.Equal(StatusCodes.Status201Created, replay.StatusCode);
+            Assert.Equal(originalResponseBody, replay.ResponseBody);
+        }
+
+        await using var verification = database.CreateContext();
+        Assert.Single(await verification.Transactions.ToListAsync());
+        Assert.Equal(2, await verification.LedgerEntries.CountAsync());
+        Assert.Single(await verification.IdempotencyRecords.ToListAsync());
+        Assert.Equal(
+            800,
+            (await verification.Accounts.SingleAsync(
+                account => account.Id == SourceAccountId)).Balance);
+        Assert.Equal(
+            450,
+            (await verification.Accounts.SingleAsync(
+                account => account.Id == DestinationAccountId)).Balance);
+        Assert.Equal(
+            350,
+            (await verification.LedgerAccounts.SingleAsync(
+                account => account.Id == CashAccountId)).Balance);
     }
 
     [Theory]
@@ -241,6 +319,7 @@ public sealed class TransferServiceTests
                 CreateService(context).TransferAsync(
                     CustomerId,
                     SourceAccountId,
+                    "posting-failure",
                     new TransferRequestDto
                     {
                         DestinationAccountId = DestinationAccountId,
@@ -249,6 +328,66 @@ public sealed class TransferServiceTests
         }
 
         await AssertUnchangedAsync(database);
+    }
+
+    [Fact]
+    public async Task Completion_failure_rolls_back_transfer_and_idempotency_record()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        await using (var context = database.CreateContext(new CompletionFailureInterceptor()))
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                CreateService(context).TransferAsync(
+                    CustomerId,
+                    SourceAccountId,
+                    "completion-failure",
+                    new TransferRequestDto
+                    {
+                        DestinationAccountId = DestinationAccountId,
+                        Amount = 100
+                    }));
+        }
+
+        await AssertUnchangedAsync(database);
+    }
+
+    [Fact]
+    public async Task Retry_required_claim_failure_rolls_back_without_processing_transfer()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        const string idempotencyKey = "retry-required";
+        await using (var setupContext = database.CreateContext())
+        {
+            setupContext.IdempotencyRecords.Add(new IdempotencyRecord
+            {
+                Id = Guid.NewGuid(),
+                UserId = CustomerId,
+                IdempotencyKey = idempotencyKey,
+                RequestHash = new string('A', 64),
+                Status = IdempotencyRecordStatus.InProgress,
+                CreatedAt = DateTimeOffset.UtcNow,
+                ExpiresAt = DateTimeOffset.UtcNow.AddHours(24)
+            });
+            await setupContext.SaveChangesAsync();
+        }
+
+        var interceptor = new HideFirstIdempotencyRecordReadInterceptor();
+        interceptor.ArmNextRead();
+        await using (var context = database.CreateContext(interceptor))
+        {
+            await Assert.ThrowsAsync<IdempotencyClaimRetryRequiredException>(() =>
+                CreateService(context).TransferAsync(
+                    CustomerId,
+                    SourceAccountId,
+                    idempotencyKey,
+                    new TransferRequestDto
+                    {
+                        DestinationAccountId = DestinationAccountId,
+                        Amount = 100
+                    }));
+        }
+
+        await AssertUnchangedAsync(database, expectedIdempotencyRecordCount: 1);
     }
 
     [Fact]
@@ -261,6 +400,7 @@ public sealed class TransferServiceTests
                 CreateService(context).TransferAsync(
                     CustomerId,
                     SourceAccountId,
+                    "concurrent-posting-conflict",
                     new TransferRequestDto
                     {
                         DestinationAccountId = DestinationAccountId,
@@ -272,7 +412,11 @@ public sealed class TransferServiceTests
     }
 
     private static TransferService CreateService(ApplicationDbContext context) =>
-        new(context, new LedgerPostingService(context));
+        new(
+            context,
+            new LedgerPostingService(context),
+            new IdempotencyCoordinator(context, Options.Create(new IdempotencyOptions())),
+            new RequestHashService());
 
     private static async Task AssertTransferFailureAsync(
         TestDatabase database,
@@ -282,11 +426,17 @@ public sealed class TransferServiceTests
     {
         await using var context = database.CreateContext();
         var exception = await Assert.ThrowsAsync<TransferException>(() =>
-            CreateService(context).TransferAsync(CustomerId, sourceAccountId, request));
+            CreateService(context).TransferAsync(
+                CustomerId,
+                sourceAccountId,
+                Guid.NewGuid().ToString("N"),
+                request));
         Assert.Equal(expectedError, exception.Error);
     }
 
-    private static async Task AssertUnchangedAsync(TestDatabase database)
+    private static async Task AssertUnchangedAsync(
+        TestDatabase database,
+        int expectedIdempotencyRecordCount = 0)
     {
         await using var context = database.CreateContext();
         Assert.Equal(1_000L, (await context.Accounts
@@ -299,6 +449,13 @@ public sealed class TransferServiceTests
             .SingleAsync(account => account.Id == DestinationAccountId)).Version);
         Assert.Empty(await context.Transactions.ToListAsync());
         Assert.Empty(await context.LedgerEntries.ToListAsync());
+        Assert.Equal(
+            expectedIdempotencyRecordCount,
+            await context.IdempotencyRecords.CountAsync());
+        Assert.Equal(
+            350L,
+            (await context.LedgerAccounts.SingleAsync(
+                account => account.Id == CashAccountId)).Balance);
     }
 
     private sealed class TestDatabase : IAsyncDisposable
@@ -339,6 +496,17 @@ public sealed class TransferServiceTests
                     "123456789036",
                     250,
                     currency: "USD"));
+            context.LedgerAccounts.Add(new LedgerAccount
+            {
+                Id = CashAccountId,
+                Code = "CASH-INR",
+                Name = "Bank Cash - INR",
+                AccountType = LedgerAccountType.Asset,
+                Currency = "INR",
+                Balance = 350,
+                Version = 1,
+                IsActive = true
+            });
             await context.SaveChangesAsync();
             return database;
         }
@@ -412,6 +580,25 @@ public sealed class TransferServiceTests
                     new DbUpdateConcurrencyException(
                         "Simulated concurrent transfer posting conflict."))
                 : ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class CompletionFailureInterceptor : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context?.ChangeTracker
+                    .Entries<IdempotencyRecord>()
+                    .Any(entry => entry.State == EntityState.Modified) == true)
+            {
+                return ValueTask.FromException<InterceptionResult<int>>(
+                    new InvalidOperationException("Simulated completion failure."));
+            }
+
+            return ValueTask.FromResult(result);
         }
     }
 }

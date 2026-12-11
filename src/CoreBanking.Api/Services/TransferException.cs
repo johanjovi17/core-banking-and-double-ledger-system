@@ -9,7 +9,9 @@ public enum TransferError
     SameAccount,
     AccountNotActive,
     CurrencyMismatch,
-    InsufficientBalance
+    InsufficientBalance,
+    IdempotencyConflict,
+    IdempotencyInProgress
 }
 
 public sealed class TransferException : Exception
@@ -26,6 +28,10 @@ public sealed class TransferException : Exception
             TransferError.AccountNotActive => "Transfers require active accounts.",
             TransferError.CurrencyMismatch => "Source and destination currencies must match.",
             TransferError.InsufficientBalance => "The source account has insufficient balance.",
+            TransferError.IdempotencyConflict =>
+                "The idempotency key was already used for a different transfer request.",
+            TransferError.IdempotencyInProgress =>
+                "A transfer with this idempotency key is already in progress.",
             _ => "The transfer could not be processed."
         })
     {

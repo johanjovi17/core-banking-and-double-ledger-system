@@ -294,6 +294,7 @@ public sealed class AccountsController : ControllerBase
     [HttpPost("{sourceAccountId:guid}/transfers")]
     public async Task<ActionResult<TransferResponseDto>> Transfer(
         Guid sourceAccountId,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
         TransferRequestDto request,
         CancellationToken cancellationToken)
     {
@@ -308,9 +309,15 @@ public sealed class AccountsController : ControllerBase
             var transfer = await _transferService.TransferAsync(
                 userId,
                 sourceAccountId,
+                idempotencyKey,
                 request,
                 cancellationToken);
-            return StatusCode(StatusCodes.Status201Created, transfer);
+            return new ContentResult
+            {
+                StatusCode = transfer.StatusCode,
+                ContentType = "application/json; charset=utf-8",
+                Content = transfer.ResponseBody
+            };
         }
         catch (TransferException exception)
         {
@@ -327,7 +334,9 @@ public sealed class AccountsController : ControllerBase
                     or TransferError.DestinationAccountNotFound => NotFound(),
                 TransferError.AccountNotActive
                     or TransferError.CurrencyMismatch
-                    or TransferError.InsufficientBalance => Conflict(new ProblemDetails
+                    or TransferError.InsufficientBalance
+                    or TransferError.IdempotencyConflict
+                    or TransferError.IdempotencyInProgress => Conflict(new ProblemDetails
                 {
                     Status = StatusCodes.Status409Conflict,
                     Title = exception.Message
@@ -336,6 +345,20 @@ public sealed class AccountsController : ControllerBase
                     statusCode: StatusCodes.Status500InternalServerError,
                     title: "Unable to process the transfer at this time.")
             };
+        }
+        catch (IdempotencyValidationException exception)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = exception.Message
+            });
+        }
+        catch (IdempotencyClaimRetryRequiredException)
+        {
+            return Problem(
+                statusCode: StatusCodes.Status503ServiceUnavailable,
+                title: "The transfer could not be safely claimed. Retry the request.");
         }
         catch (LedgerPostingConflictException)
         {
